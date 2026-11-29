@@ -247,6 +247,10 @@ final class CoreImageRendererHostedTests: XCTestCase {
             ProcessingConfiguration.current.productionAutomaticEditMode,
             .photographicMasterV2
         )
+        XCTAssertEqual(
+            ProcessingConfiguration.legacyProductionRollback.productionAutomaticEditMode,
+            .legacyMeasuredV1
+        )
         XCTAssertNotEqual(current.qualityCheck?.status, .failed)
         XCTAssertGreaterThan(currentImpact, 0.006)
         XCTAssertGreaterThan(

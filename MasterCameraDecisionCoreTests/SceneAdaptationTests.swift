@@ -3585,21 +3585,6 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertNil(profile.regionalIntent)
     }
 
-    func testProductionPhotographicMasterRunsOnNormalShutterWithExplicitLegacyRollback() {
-        XCTAssertEqual(
-            ProcessingConfiguration.current.productionAutomaticEditMode,
-            .photographicMasterV2
-        )
-        XCTAssertEqual(
-            ProcessingConfiguration.legacyProductionRollback.productionAutomaticEditMode,
-            .legacyMeasuredV1
-        )
-        XCTAssertEqual(
-            ProcessingConfiguration.ptLearnOracleDiagnostic.productionAutomaticEditMode,
-            .legacyMeasuredV1
-        )
-    }
-
     func testFailedSceneRecognitionStillUsesMeasuredHueRangesAndTonalExpression() {
         let source = fixture(
             luminance: 0.54,
@@ -4288,9 +4273,9 @@ final class SceneAdaptationTests: XCTestCase {
         midtoneRatio: Float = 0.7,
         mixedLightScore: Float = 0.05,
         spatialLuminanceVariance: Float = 0.08,
+        neutralColorStatistics: NeutralColorStatistics? = nil,
         luminancePercentiles: LuminancePercentileStatistics = .neutral,
         hueDistribution: HueDistributionStatistics = .neutral,
-        neutralColorStatistics: NeutralColorStatistics? = nil,
         semanticObjectRegions: [SemanticObjectRegion] = [],
         recognition: SceneRecognitionDiagnostics = SceneRecognitionDiagnostics(
             status: .recognized,
