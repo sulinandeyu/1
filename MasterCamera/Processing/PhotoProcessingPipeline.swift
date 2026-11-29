@@ -57,10 +57,19 @@ final class PhotoProcessingPipeline {
         // 3–4. PT-PRODUCTION-001：正式 B 使用当前照片的结构化诊断、
         // 测量摄影目标和同一动态求解器。场景标签只提供边界信号，
         // 不再把“未知场景”直接降级成近中性配方。
-        let productionTarget = PhotographyTargetProfile.measuredProduction(
-            analysis: analysis,
-            problems: problemReport
-        )
+        let productionTarget: PhotographyTargetProfile
+        switch configuration.productionAutomaticEditMode {
+        case .legacyMeasuredV1:
+            productionTarget = PhotographyTargetProfile.measuredProductionLegacy(
+                analysis: analysis,
+                problems: problemReport
+            )
+        case .photographicMasterV2:
+            productionTarget = PhotographyTargetProfile.measuredProduction(
+                analysis: analysis,
+                problems: problemReport
+            )
+        }
         let decision = photographyDirector.direct(
             analysis: analysis,
             problems: problemReport,
@@ -147,6 +156,7 @@ final class PhotoProcessingPipeline {
             initialQualityCheck: initialQualityCheck,
             initialRecipe: selectedDecision.recipe,
             target: selectedDecision.adaptiveTarget,
+            aestheticPlan: selectedDecision.aestheticPlan,
             analysis: analysis,
             expectedRegions: selectedDecision.treatmentPlan.regionalTreatments.map(\.region),
             adaptiveRegionalTonePlan: selectedDecision.adaptiveRegionalTonePlan
@@ -1775,6 +1785,86 @@ final class PhotoProcessingPipeline {
         return changed && refined != original ? refined : nil
     }
 
+    /// PT-AUTOCOLOR-001 production feedback. This is intentionally a single
+    /// measured pass: it corrects a named residual after a real render and does
+    /// not blindly multiply every control. Semantic regions remain optional;
+    /// colour/luminance range evidence is recorded as such.
+    private func productionPhotographicFeedbackRecipe(
+        from original: AutomaticEditingRecipe,
+        target: AdaptivePhotographyTarget,
+        plan: AestheticPhotographyPlan?,
+        source: PhotoAnalysis,
+        rendered: PhotoAnalysis,
+        processingImpact: Float,
+        regionImpacts: [PhotographyRegionImpact]
+    ) -> (recipe: AutomaticEditingRecipe, residuals: [String])? {
+        var recipe = measuredAestheticFeedbackRecipe(
+            from: original,
+            target: target,
+            plan: plan,
+            rendered: rendered,
+            regionImpacts: regionImpacts
+        ) ?? original
+        var residuals: [String] = []
+
+        if rendered.averageLuminance > target.luminanceMaximum + 0.006
+            || rendered.averageLuminance < target.luminanceMinimum - 0.006 {
+            residuals.append("exposure/midtone")
+        }
+        let contrastResidual = target.contrast - rendered.contrastRange
+        if abs(contrastResidual) > 0.022 {
+            residuals.append("curve/localContrast")
+        }
+        let saturationResidual = target.saturation - rendered.averageSaturation
+        if abs(saturationResidual) > 0.022 {
+            residuals.append("HSL/colorDensity")
+        }
+
+        let intentStrength = plan?.measuredIntentStrength ?? 0
+        let nearlyUnchangedDespiteIntent = intentStrength >= 0.18 && processingImpact < 0.012
+        if nearlyUnchangedDespiteIntent {
+            // A real photographic target that rendered almost unchanged is an
+            // execution residual, not proof that the source needed no grading.
+            recipe.toneCurveAmount += 0.055 + intentStrength * 0.075
+            recipe.localContrastAmount += (
+                0.018 + intentStrength * 0.028
+            ) * max(0.35, 1 - source.noiseEstimate * 2.6)
+            recipe.upperMidtoneSeparation += 0.014 + intentStrength * 0.018
+            if !recipe.rgbCurves.isIdentity {
+                recipe.rgbCurves.intensity += 0.045 + intentStrength * 0.055
+                residuals.append("RGBCurve")
+            }
+            if !recipe.tonalColorGrade.isNeutral {
+                recipe.tonalColorGrade.shadows.amount += intentStrength * 0.045
+                recipe.tonalColorGrade.midtones.amount += intentStrength * 0.035
+                residuals.append("threeWayGrade")
+            }
+            residuals.append("photographicExpressionTooWeak")
+        }
+
+        // Eight-range feedback is enabled only where the source actually has
+        // chromatic pixels. It is a colour-range operation, not object identity.
+        if let plan, plan.colorSeparationStrength > 0.004 {
+            let hue = source.hueDistribution
+            let demand = plan.colorSeparationStrength.clamped(to: 0...0.30)
+            if hue.orange > 0.012 {
+                recipe.hsl.orangeSaturation += demand * (hue.orange / 0.12).clamped(to: 0...1) * 0.16
+            }
+            if hue.yellow > 0.012 {
+                recipe.hsl.yellowSaturation += demand * (hue.yellow / 0.14).clamped(to: 0...1) * 0.18
+            }
+            if hue.green > 0.02, plan.ambientDesaturationStrength > 0.01 {
+                recipe.hsl.greenSaturation -= plan.ambientDesaturationStrength
+                    * (hue.green / 0.20).clamped(to: 0...1) * 0.16
+            }
+            residuals.append("measuredColorRanges")
+        }
+
+        let refined = recipe.clamped()
+        guard refined != original, !residuals.isEmpty else { return nil }
+        return (refined, Array(Set(residuals)).sorted())
+    }
+
     private func shouldSelectMeasuredAestheticFeedback(
         initialQuality: QualityCheckResult,
         initialAttainment: Float,
@@ -2144,12 +2234,21 @@ final class PhotoProcessingPipeline {
         let originalPreview = try renderer.renderEvaluationOriginal(from: originalData)
         let evaluationStart = ProcessInfo.processInfo.systemUptime
         let timeBudget: TimeInterval = 3.2
+        let maySkipOptionalCandidates = configuration.productionAutomaticEditMode == .legacyMeasuredV1
+        let targetScorer = AdaptiveTargetAttainmentScorer()
+        let sourceTargetAttainment = targetScorer.score(
+            target: decision.adaptiveTarget,
+            source: analysis,
+            edited: analysis
+        )
         var evaluations: [PhotographyCandidateEvaluation] = []
         var candidatePreviews: [ProcessingStagePreview] = []
 
         for plan in plans {
             let elapsed = ProcessInfo.processInfo.systemUptime - evaluationStart
-            if elapsed >= timeBudget, evaluations.filter({ $0.status != .skipped }).count >= 2 {
+            if maySkipOptionalCandidates,
+               elapsed >= timeBudget,
+               evaluations.filter({ $0.status != .skipped }).count >= 2 {
                 evaluations.append(PhotographyCandidateEvaluation(
                     planID: plan.id,
                     title: plan.intent.rawValue,
@@ -2210,11 +2309,12 @@ final class PhotoProcessingPipeline {
                     edited: quality.measuredAnalysis,
                     regionImpacts: regionImpacts
                 )
-                let targetAttainment = AdaptiveTargetAttainmentScorer().score(
+                let targetAttainment = targetScorer.score(
                     target: decision.adaptiveTarget,
                     source: analysis,
                     edited: quality.measuredAnalysis
                 )
+                let targetProgress = targetAttainment - sourceTargetAttainment
                 let aestheticProgress = PhotographyAestheticProgressScorer().score(
                     source: analysis,
                     regionImpacts: regionImpacts
@@ -2237,15 +2337,24 @@ final class PhotoProcessingPipeline {
                     && !aestheticProgress.hasMeaningfulProgress
                     ? 14
                     : 0
+                let photographicIntentUnfulfilledPenalty: Float = configuration.productionAutomaticEditMode
+                    == .photographicMasterV2
+                    && (decision.aestheticPlan?.measuredIntentStrength ?? 0) >= 0.18
+                    && targetProgress < 0.015
+                    && !aestheticProgress.hasMeaningfulProgress
+                    ? 18
+                    : 0
                 let colorIntegrityPenalty = quality.colorIntegrity.riskPenalty * 34
                 let score = (improvement * 32)
                     + (targetAttainment * 26)
+                    + (max(0, targetProgress) * 18)
                     + (preservation * 16)
                     + (aestheticProgress.subjectPriority * 13)
                     + (aestheticProgress.regionalHarmony * 13)
                     + 10
                     - technicalPenalty
                     - insufficientImprovementPenalty
+                    - photographicIntentUnfulfilledPenalty
                     - colorIntegrityPenalty
                     - Float(quality.issues.count) * 3
                 let duration = Self.milliseconds(ProcessInfo.processInfo.systemUptime - start)
@@ -2261,13 +2370,13 @@ final class PhotoProcessingPipeline {
                     harmonyScore: aestheticProgress.regionalHarmony,
                     issues: quality.issues.map(\.rawValue),
                     regionImpacts: regionImpacts,
-                    reason: "\(plan.rationale) 技术质检=\(quality.status.rawValue)；逐图目标达成=\(Int((targetAttainment * 100).rounded()))%，主体改善代理=\(Int((aestheticProgress.subjectPriority * 100).rounded()))%，区域协调代理=\(Int((aestheticProgress.regionalHarmony * 100).rounded()))%，肤色/中性色风险=\(Int((quality.colorIntegrity.riskPenalty * 100).rounded()))%，弱改善惩罚=\(Int(insufficientImprovementPenalty))；当前仅为工程代理评分，人工摄影偏好=未评价。",
+                    reason: "\(plan.rationale) 技术质检=\(quality.status.rawValue)；逐图目标达成=\(Int((targetAttainment * 100).rounded()))%，相对原图目标进展=\(Int((targetProgress * 100).rounded()))%，主体改善代理=\(Int((aestheticProgress.subjectPriority * 100).rounded()))%，区域协调代理=\(Int((aestheticProgress.regionalHarmony * 100).rounded()))%，肤色/中性色风险=\(Int((quality.colorIntegrity.riskPenalty * 100).rounded()))%，弱改善惩罚=\(Int(insufficientImprovementPenalty))，摄影意图未实现惩罚=\(Int(photographicIntentUnfulfilledPenalty))；当前仅为工程代理评分，人工摄影偏好=未评价。",
                     durationMilliseconds: duration,
                     selected: false
                 )
                 evaluations.append(evaluation)
                 AppLogger.imageEngine.info(
-                    "候选 \(plan.intent.rawValue, privacy: .public)：status=\(status.rawValue, privacy: .public) score=\(score) improvement=\(improvement) target=\(targetAttainment) subject=\(aestheticProgress.subjectPriority) harmony=\(aestheticProgress.regionalHarmony) preservation=\(preservation) colorRisk=\(quality.colorIntegrity.riskPenalty) weakPenalty=\(insufficientImprovementPenalty) duration=\(duration)ms recipe=\(plan.recipe.traceSummary, privacy: .public)"
+                    "候选 \(plan.intent.rawValue, privacy: .public)：status=\(status.rawValue, privacy: .public) score=\(score) improvement=\(improvement) target=\(targetAttainment) targetProgress=\(targetProgress) subject=\(aestheticProgress.subjectPriority) harmony=\(aestheticProgress.regionalHarmony) preservation=\(preservation) colorRisk=\(quality.colorIntegrity.riskPenalty) weakPenalty=\(insufficientImprovementPenalty) intentPenalty=\(photographicIntentUnfulfilledPenalty) duration=\(duration)ms recipe=\(plan.recipe.traceSummary, privacy: .public)"
                 )
             } catch {
                 let duration = Self.milliseconds(ProcessInfo.processInfo.systemUptime - start)
@@ -2288,6 +2397,13 @@ final class PhotoProcessingPipeline {
                 )
             }
         }
+
+        let totalCandidateDuration = Self.milliseconds(
+            ProcessInfo.processInfo.systemUptime - evaluationStart
+        )
+        AppLogger.imageEngine.info(
+            "候选预算实测：mode=\(configuration.productionAutomaticEditMode.rawValue, privacy: .public) plans=\(plans.count) evaluated=\(evaluations.filter { $0.status != .skipped }.count) skipped=\(evaluations.filter { $0.status == .skipped }.count) elapsed=\(totalCandidateDuration)ms；photographicMaster 使用低分辨率预览评估全部摄影意图，完整分辨率仍只渲染优胜方案。"
+        )
 
         guard
             let selected = PhotographyCandidateSelector().select(from: evaluations),
@@ -2334,6 +2450,7 @@ final class PhotoProcessingPipeline {
         initialQualityCheck: QualityCheckResult,
         initialRecipe: AutomaticEditingRecipe,
         target: AdaptivePhotographyTarget,
+        aestheticPlan: AestheticPhotographyPlan?,
         analysis: PhotoAnalysis,
         expectedRegions: [TreatmentRegion],
         adaptiveRegionalTonePlan: AdaptiveRegionalTonePlan?
@@ -2344,6 +2461,95 @@ final class PhotoProcessingPipeline {
         analysis: PhotoAnalysis?,
         fallbackReason: String?
     ) {
+        if initialQualityCheck.status != .failed,
+           configuration.productionAutomaticEditMode == .photographicMasterV2 {
+            let initialRegionImpacts = try qualityService.measureRegionImpacts(
+                originalData: originalData,
+                editedData: initialEditedData,
+                analysis: analysis
+            )
+            let initialAttainment = AdaptiveTargetAttainmentScorer().score(
+                target: target,
+                source: analysis,
+                edited: initialQualityCheck.measuredAnalysis
+            )
+            let initialRegionalAttainment = regionalPlanExecutionScore(
+                plan: adaptiveRegionalTonePlan,
+                impacts: initialRegionImpacts
+            )
+            if let feedback = productionPhotographicFeedbackRecipe(
+                from: initialRecipe,
+                target: target,
+                plan: aestheticPlan,
+                source: analysis,
+                rendered: initialQualityCheck.measuredAnalysis,
+                processingImpact: initialQualityCheck.processingImpact.normalizedMeanAbsoluteRGBDifference,
+                regionImpacts: initialRegionImpacts
+            ) {
+                let feedbackStart = ProcessInfo.processInfo.systemUptime
+                let feedbackData = try renderer.renderAutomaticEdit(
+                    from: originalData,
+                    recipe: feedback.recipe,
+                    analysis: analysis,
+                    adaptiveRegionalTonePlan: adaptiveRegionalTonePlan
+                )
+                let executionDetails = renderer.regionalExecutionDetails(
+                    for: feedback.recipe,
+                    analysis: analysis
+                ) + renderer.adaptiveRegionalExecutionDetails(
+                    analysis: analysis,
+                    plan: adaptiveRegionalTonePlan
+                )
+                let feedbackQuality = try qualityService.check(
+                    originalData: originalData,
+                    editedData: feedbackData,
+                    sourceAnalysis: analysis,
+                    expectedRegions: expectedRegions,
+                    regionalExecutionDetails: executionDetails,
+                    intentionalNeutralToneRegions: adaptiveRegionalTonePlan?
+                        .intentionalNeutralToneRegions ?? []
+                )
+                let feedbackRegionImpacts = try qualityService.measureRegionImpacts(
+                    originalData: originalData,
+                    editedData: feedbackData,
+                    analysis: analysis
+                )
+                let feedbackAttainment = AdaptiveTargetAttainmentScorer().score(
+                    target: target,
+                    source: analysis,
+                    edited: feedbackQuality.measuredAnalysis
+                )
+                let feedbackRegionalAttainment = regionalPlanExecutionScore(
+                    plan: adaptiveRegionalTonePlan,
+                    impacts: feedbackRegionImpacts
+                )
+                let adopt = shouldSelectMeasuredAestheticFeedback(
+                    initialQuality: initialQualityCheck,
+                    initialAttainment: initialAttainment,
+                    initialRegionalAttainment: initialRegionalAttainment,
+                    feedbackQuality: feedbackQuality,
+                    feedbackAttainment: feedbackAttainment,
+                    feedbackRegionalAttainment: feedbackRegionalAttainment
+                )
+                let feedbackDuration = Self.milliseconds(
+                    ProcessInfo.processInfo.systemUptime - feedbackStart
+                )
+                AppLogger.imageEngine.info(
+                    "PT-AUTOCOLOR-001 实际渲染复测：residuals=\(feedback.residuals.joined(separator: ","), privacy: .public) initialTarget=\(initialAttainment) feedbackTarget=\(feedbackAttainment) initialRegional=\(initialRegionalAttainment) feedbackRegional=\(feedbackRegionalAttainment) initialQuality=\(initialQualityCheck.status.rawValue, privacy: .public) feedbackQuality=\(feedbackQuality.status.rawValue, privacy: .public) adopted=\(adopt) duration=\(feedbackDuration)ms"
+                )
+                if adopt {
+                    return (
+                        feedbackData,
+                        feedbackQuality,
+                        feedback.recipe,
+                        analysis,
+                        "PT-AUTOCOLOR-001 单次渲染反馈修正：" + feedback.residuals.joined(separator: ",")
+                    )
+                }
+            }
+            return (initialEditedData, initialQualityCheck, initialRecipe, analysis, nil)
+        }
+
         guard initialQualityCheck.status == .failed else {
             return (initialEditedData, initialQualityCheck, initialRecipe, analysis, nil)
         }

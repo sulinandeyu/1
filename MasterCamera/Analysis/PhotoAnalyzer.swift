@@ -212,7 +212,9 @@ final class PhotoAnalyzer {
             sceneRecognitionDiagnostics: classification.diagnostics,
             segmentationDiagnostics: segmentationDiagnostics,
             neutralColorStatistics: neutralColorStatistics,
-            semanticObjectRegions: semanticObjectRegions
+            semanticObjectRegions: semanticObjectRegions,
+            luminancePercentiles: statistics.luminancePercentiles,
+            hueDistribution: statistics.hueDistribution
         )
     }
 
@@ -401,10 +403,78 @@ final class PhotoAnalyzer {
             highlightCentroidX: spatialLight.centroidX,
             highlightCentroidY: spatialLight.centroidY,
             spatialLuminanceVariance: spatialLight.zoneVariance,
+            luminancePercentiles: LuminancePercentileStatistics(
+                p01: Self.percentile(0.01, in: sortedLuminances),
+                p05: Self.percentile(0.05, in: sortedLuminances),
+                p10: Self.percentile(0.10, in: sortedLuminances),
+                p50: Self.percentile(0.50, in: sortedLuminances),
+                p90: Self.percentile(0.90, in: sortedLuminances),
+                p95: Self.percentile(0.95, in: sortedLuminances),
+                p99: Self.percentile(0.99, in: sortedLuminances)
+            ),
+            hueDistribution: hueDistribution(from: pixels),
             width: width,
             height: height,
             luminances: luminances,
             rgbaPixels: pixels
+        )
+    }
+
+    private static func percentile(_ fraction: Float, in sorted: [Float]) -> Float {
+        guard !sorted.isEmpty else { return 0 }
+        let index = Int((Float(sorted.count - 1) * fraction.clamped(to: 0...1)).rounded())
+        return sorted[min(sorted.count - 1, max(0, index))]
+    }
+
+    private func hueDistribution(from rgbaPixels: [UInt8]) -> HueDistributionStatistics {
+        guard rgbaPixels.count >= 4 else { return .neutral }
+        var bins = [Int](repeating: 0, count: 8)
+        var chromatic = 0
+        let pixelCount = rgbaPixels.count / 4
+        for index in stride(from: 0, to: rgbaPixels.count, by: 4) {
+            let red = Float(rgbaPixels[index]) / 255
+            let green = Float(rgbaPixels[index + 1]) / 255
+            let blue = Float(rgbaPixels[index + 2]) / 255
+            let maximum = max(red, green, blue)
+            let minimum = min(red, green, blue)
+            let delta = maximum - minimum
+            guard maximum >= 0.08, delta / max(maximum, 0.001) >= 0.10 else { continue }
+            let hue: Float
+            if delta <= 0.0001 {
+                continue
+            } else if maximum == red {
+                hue = (60 * ((green - blue) / delta)).truncatingRemainder(dividingBy: 360)
+            } else if maximum == green {
+                hue = 60 * (((blue - red) / delta) + 2)
+            } else {
+                hue = 60 * (((red - green) / delta) + 4)
+            }
+            let normalizedHue = hue < 0 ? hue + 360 : hue
+            let bin: Int
+            switch normalizedHue {
+            case 0..<22.5, 337.5...360: bin = 0
+            case 22.5..<52.5: bin = 1
+            case 52.5..<82.5: bin = 2
+            case 82.5..<157.5: bin = 3
+            case 157.5..<202.5: bin = 4
+            case 202.5..<247.5: bin = 5
+            case 247.5..<292.5: bin = 6
+            default: bin = 7
+            }
+            bins[bin] += 1
+            chromatic += 1
+        }
+        let denominator = Float(max(1, pixelCount))
+        return HueDistributionStatistics(
+            red: Float(bins[0]) / denominator,
+            orange: Float(bins[1]) / denominator,
+            yellow: Float(bins[2]) / denominator,
+            green: Float(bins[3]) / denominator,
+            cyan: Float(bins[4]) / denominator,
+            blue: Float(bins[5]) / denominator,
+            purple: Float(bins[6]) / denominator,
+            magenta: Float(bins[7]) / denominator,
+            chromaticCoverage: Float(chromatic) / denominator
         )
     }
 
@@ -739,6 +809,8 @@ private struct PixelStatistics {
     let highlightCentroidX: Float
     let highlightCentroidY: Float
     let spatialLuminanceVariance: Float
+    let luminancePercentiles: LuminancePercentileStatistics
+    let hueDistribution: HueDistributionStatistics
     let width: Int
     let height: Int
     let luminances: [Float]

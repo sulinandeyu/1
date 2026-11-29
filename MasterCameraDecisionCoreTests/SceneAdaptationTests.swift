@@ -3516,18 +3516,20 @@ final class SceneAdaptationTests: XCTestCase {
             enableMeasuredAestheticPlanning: true
         )
 
-        XCTAssertEqual(profile.hypothesisIdentifier, "B-production-measured-color-separation")
+        XCTAssertEqual(profile.hypothesisIdentifier, "B-production-photographic-master-v2")
         XCTAssertNotNil(decision.aestheticPlan)
         XCTAssertNotNil(decision.adaptiveRegionalTonePlan)
+        XCTAssertGreaterThan(decision.recipe.toneCurveAmount, 0.1)
         XCTAssertFalse(decision.recipe.rgbCurves.isIdentity)
         XCTAssertFalse(decision.recipe.tonalColorGrade.isNeutral)
+        XCTAssertGreaterThan(decision.recipe.hsl.yellowSaturation, 0.02)
         XCTAssertEqual(decision.recipe.hsl.mathMode, .perceptualHSL)
         XCTAssertTrue(decision.parameterEvidence.contains {
             $0.knowledgeRuleIDs.contains(.productionMeasuredAutomaticEdit)
         })
     }
 
-    func testProductionProfileUsesMeasuredNaturalDirectionWhenColorRelationshipIsUnsupported() {
+    func testProductionProfileKeepsTonalMasterButDoesNotInventColorWhenRelationshipIsUnsupported() {
         let source = fixture(
             luminance: 0.50,
             contrast: 0.57,
@@ -3553,10 +3555,186 @@ final class SceneAdaptationTests: XCTestCase {
             enableMeasuredAestheticPlanning: true
         )
 
-        XCTAssertEqual(profile.hypothesisIdentifier, "B-production-measured-natural")
+        XCTAssertEqual(profile.hypothesisIdentifier, "B-production-photographic-master-v2")
         XCTAssertTrue(decision.recipe.rgbCurves.isIdentity)
         XCTAssertTrue(decision.recipe.tonalColorGrade.isNeutral)
+        XCTAssertGreaterThan(decision.recipe.toneCurveAmount, 0.1)
         XCTAssertNotNil(decision.aestheticPlan)
+    }
+
+    func testLegacyProductionTargetRemainsAvailableForRollback() {
+        let source = fixture(
+            luminance: 0.50,
+            contrast: 0.57,
+            saturation: 0.18,
+            labels: ["unknown"],
+            recognition: SceneRecognitionDiagnostics(
+                status: .failed,
+                topConfidence: 0,
+                acceptedLabelCount: 0,
+                reason: "no classifier result"
+            )
+        )
+        let problems = detector.detect(in: source)
+        let profile = PhotographyTargetProfile.measuredProductionLegacy(
+            analysis: source,
+            problems: problems
+        )
+
+        XCTAssertEqual(profile.hypothesisIdentifier, "B-production-measured-natural")
+        XCTAssertNil(profile.regionalIntent)
+    }
+
+    func testProductionPhotographicMasterRunsOnNormalShutterWithExplicitLegacyRollback() {
+        XCTAssertEqual(
+            ProcessingConfiguration.current.productionAutomaticEditMode,
+            .photographicMasterV2
+        )
+        XCTAssertEqual(
+            ProcessingConfiguration.legacyProductionRollback.productionAutomaticEditMode,
+            .legacyMeasuredV1
+        )
+        XCTAssertEqual(
+            ProcessingConfiguration.ptLearnOracleDiagnostic.productionAutomaticEditMode,
+            .legacyMeasuredV1
+        )
+    }
+
+    func testFailedSceneRecognitionStillUsesMeasuredHueRangesAndTonalExpression() {
+        let source = fixture(
+            luminance: 0.54,
+            contrast: 0.42,
+            saturation: 0.16,
+            labels: ["unknown"],
+            hueDistribution: HueDistributionStatistics(
+                red: 0.03, orange: 0.12, yellow: 0.14, green: 0.18,
+                cyan: 0.04, blue: 0.05, purple: 0.01, magenta: 0.01,
+                chromaticCoverage: 0.58
+            ),
+            recognition: SceneRecognitionDiagnostics(
+                status: .failed,
+                topConfidence: 0,
+                acceptedLabelCount: 0,
+                reason: "classifier unavailable"
+            )
+        )
+        let problems = detector.detect(in: source)
+        let profile = PhotographyTargetProfile.measuredProduction(analysis: source, problems: problems)
+        let decision = engine.makeDecision(
+            for: source,
+            problems: problems,
+            targetProfile: profile,
+            structuredDiagnosis: detector.structuredDiagnosis(in: source, report: problems),
+            enableMeasuredAestheticPlanning: true
+        )
+
+        XCTAssertGreaterThan(decision.recipe.toneCurveAmount, 0.1)
+        XCTAssertFalse(decision.recipe.hsl == .neutral)
+        XCTAssertTrue(decision.actions.contains { $0.title.contains("保留可靠像素测量") })
+    }
+
+    func testBalancedExposureDoesNotForcePhotographicMasterIntoLegacyMicroEVWindow() {
+        let source = fixture(
+            luminance: 0.69,
+            contrast: 0.46,
+            saturation: 0.17,
+            labels: ["unknown"],
+            blackRatio: 0.004,
+            whiteRatio: 0.012,
+            luminancePercentiles: LuminancePercentileStatistics(
+                p01: 0.035, p05: 0.08, p10: 0.15, p50: 0.70,
+                p90: 0.88, p95: 0.93, p99: 0.97
+            )
+        )
+        XCTAssertFalse(detector.detect(in: source).contains(.overexposed))
+        let problems = detector.detect(in: source)
+        let profile = PhotographyTargetProfile.measuredProduction(analysis: source, problems: problems)
+        let solution = AdaptivePhotographyParameterSolver().solve(
+            analysis: source,
+            problems: problems,
+            targetProfile: profile,
+            aestheticPlan: AestheticPhotographyPlanner().makePlan(
+                analysis: source,
+                problems: problems,
+                targetProfile: profile,
+                structuredDiagnosis: detector.structuredDiagnosis(in: source, report: problems)
+            )
+        )
+
+        XCTAssertLessThan(solution.recipe.exposureEV, -0.045)
+        XCTAssertGreaterThan(solution.recipe.toneCurveAmount, 0.1)
+    }
+
+    func testMixedLightAndOvercastSourcesReceiveDifferentCompletePlans() {
+        let mixed = fixture(
+            luminance: 0.47,
+            contrast: 0.52,
+            saturation: 0.09,
+            red: 0.50, green: 0.49, blue: 0.46,
+            labels: ["unknown"],
+            mixedLightScore: 0.42,
+            neutralColorStatistics: neutralStatistics(red: 0.50, green: 0.49, blue: 0.46),
+            hueDistribution: HueDistributionStatistics(
+                red: 0.04, orange: 0.15, yellow: 0.08, green: 0.03,
+                cyan: 0.02, blue: 0.03, purple: 0.01, magenta: 0.01,
+                chromaticCoverage: 0.37
+            )
+        )
+        let overcast = fixture(
+            luminance: 0.55,
+            contrast: 0.34,
+            saturation: 0.18,
+            red: 0.45, green: 0.50, blue: 0.48,
+            labels: ["unknown"],
+            hueDistribution: HueDistributionStatistics(
+                red: 0.01, orange: 0.03, yellow: 0.06, green: 0.34,
+                cyan: 0.12, blue: 0.08, purple: 0.01, magenta: 0.01,
+                chromaticCoverage: 0.66
+            )
+        )
+        func decision(for source: PhotoAnalysis) -> PhotographyDecision {
+            let problems = detector.detect(in: source)
+            let profile = PhotographyTargetProfile.measuredProduction(analysis: source, problems: problems)
+            return engine.makeDecision(
+                for: source, problems: problems, targetProfile: profile,
+                structuredDiagnosis: detector.structuredDiagnosis(in: source, report: problems),
+                enableMeasuredAestheticPlanning: true
+            )
+        }
+        let mixedDecision = decision(for: mixed)
+        let overcastDecision = decision(for: overcast)
+
+        XCTAssertGreaterThan(mixedDecision.recipe.toneCurveAmount, 0.1)
+        XCTAssertGreaterThan(overcastDecision.recipe.toneCurveAmount, 0.1)
+        XCTAssertNotEqual(mixedDecision.recipe.hsl, overcastDecision.recipe.hsl)
+        XCTAssertNotEqual(mixedDecision.recipe.traceSummary, overcastDecision.recipe.traceSummary)
+    }
+
+    func testClippedJPEGHighlightEvidenceIsCompressedNotClaimedRecoverable() {
+        let source = fixture(
+            luminance: 0.66,
+            contrast: 0.76,
+            saturation: 0.14,
+            labels: ["unknown"],
+            highlightRatio: 0.31,
+            whiteRatio: 0.18,
+            luminancePercentiles: LuminancePercentileStatistics(
+                p01: 0.03, p05: 0.08, p10: 0.14, p50: 0.61,
+                p90: 0.98, p95: 1, p99: 1
+            )
+        )
+        let problems = detector.detect(in: source)
+        let profile = PhotographyTargetProfile.measuredProduction(analysis: source, problems: problems)
+        let decision = engine.makeDecision(
+            for: source, problems: problems, targetProfile: profile,
+            structuredDiagnosis: detector.structuredDiagnosis(in: source, report: problems),
+            enableMeasuredAestheticPlanning: true
+        )
+
+        XCTAssertLessThanOrEqual(decision.recipe.exposureEV, 0)
+        XCTAssertGreaterThan(decision.recipe.highlightRollOff, 0.1)
+        XCTAssertLessThan(decision.recipe.whitePoint, 1)
+        XCTAssertTrue(decision.adaptiveTarget.rationale.contains("白位") || !problems.isEmpty)
     }
 
     func testMeasuredAestheticHypothesesChangeWithExposureNotSceneName() {
@@ -4110,6 +4288,8 @@ final class SceneAdaptationTests: XCTestCase {
         midtoneRatio: Float = 0.7,
         mixedLightScore: Float = 0.05,
         spatialLuminanceVariance: Float = 0.08,
+        luminancePercentiles: LuminancePercentileStatistics = .neutral,
+        hueDistribution: HueDistributionStatistics = .neutral,
         neutralColorStatistics: NeutralColorStatistics? = nil,
         semanticObjectRegions: [SemanticObjectRegion] = [],
         recognition: SceneRecognitionDiagnostics = SceneRecognitionDiagnostics(
@@ -4165,7 +4345,9 @@ final class SceneAdaptationTests: XCTestCase {
             sceneRecognitionDiagnostics: recognition,
             segmentationDiagnostics: segmentation,
             neutralColorStatistics: neutralColorStatistics,
-            semanticObjectRegions: semanticObjectRegions
+            semanticObjectRegions: semanticObjectRegions,
+            luminancePercentiles: luminancePercentiles,
+            hueDistribution: hueDistribution
         )
     }
 

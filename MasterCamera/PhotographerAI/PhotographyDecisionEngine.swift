@@ -129,6 +129,7 @@ final class PhotographyDecisionEngine {
         actions: inout [PhotographyAction]
     ) {
         let hasReliablePixelColorEvidence = analysis.neutralColorStatistics?.isReliable == true
+            || analysis.hueDistribution.hasUsableColorRangeEvidence
             || [
                 analysis.skyMask,
                 analysis.groundMask,
@@ -159,7 +160,7 @@ final class PhotographyDecisionEngine {
                 reason: analysis.sceneRecognitionDiagnostics.reason
                     ?? (hasReliablePixelColorEvidence
                         ? "标签不可用，但中性色或区域像素证据可靠；继续执行实测目标，不按未知标签削弱为近中性。"
-                        : "只执行实测曝光、动态范围、白平衡和亮度蒙版，不宣称已完成场景化调色。")
+                        : "只执行实测曝光、动态范围、白平衡和亮度/颜色范围处理，不宣称已完成语义对象调色。")
             ))
         case .uncertain:
             if !hasReliablePixelColorEvidence {
@@ -2288,13 +2289,30 @@ struct AdaptivePhotographyParameterSolver {
         let isOvercast = conditions.contains(.overcast)
         let hasPerson = analysis.containsPersonEvidence
         let reliability = analysis.sceneRecognitionDiagnostics.status == .failed ? Float(0.72) : 1
+        let usesPhotographicMaster = targetProfile?.hypothesisIdentifier
+            == "B-production-photographic-master-v2"
 
         let targetLuminance = target.luminance
         let luminanceDelta = targetLuminance - analysis.averageLuminance
         let needsExposure = problems.contains(.underexposed) || problems.contains(.overexposed)
-        recipe.exposureEV = needsExposure
-            ? bounded(luminanceDelta * (isNight ? 0.34 : 0.52) * reliability, -0.28...0.28)
-            : bounded(luminanceDelta * 0.18 * reliability, -0.045...0.045)
+        // PT-AUTOCOLOR-001: exposure correctness and photographic tone are
+        // separate questions. Convert the measured luminance target to stops,
+        // then derive asymmetric bounds from actual endpoint headroom. A
+        // technically balanced source is no longer forced into +/-0.045 EV.
+        let sourceLuminance = max(0.015, analysis.averageLuminance)
+        let targetInStops = Float(log2(Double(max(0.015, targetLuminance) / sourceLuminance)))
+        let percentile = analysis.luminancePercentiles
+        let shadowHeadroom = bounded((percentile.p10 - 0.025) / 0.20, 0...1)
+        let highlightHeadroom = bounded((0.985 - percentile.p90) / 0.34, 0...1)
+        let negativeExposureLimit = 0.10 + shadowHeadroom * (isNight ? 0.16 : 0.28)
+        let positiveExposureLimit = 0.10 + highlightHeadroom * (isNight ? 0.14 : 0.30)
+        let exposureResponse: Float = needsExposure
+            ? (isNight ? 0.46 : 0.68)
+            : (usesPhotographicMaster ? 0.62 : 0.30)
+        recipe.exposureEV = bounded(
+            targetInStops * exposureResponse * reliability,
+            -negativeExposureLimit...positiveExposureLimit
+        )
 
         let recoverableHighlights = max(0, analysis.highlightRatio - analysis.whiteRatio)
         let highlightCompression = min(0.5, recoverableHighlights * 1.8 + analysis.whiteRatio * 0.7)
@@ -2332,6 +2350,41 @@ struct AdaptivePhotographyParameterSolver {
             max(0, contrastDeficit) * 0.13,
             0...0.07
         )
+        if usesPhotographicMaster, let aestheticPlan {
+            // A complete photographic target must still produce a tonal shape
+            // when the source already sits inside a broad engineering range.
+            // The demand is measured from this image's midtone depth, highlight
+            // headroom and reliable regional relationships; it is not a fixed
+            // look-strength multiplier.
+            let depthDemand = bounded(aestheticPlan.measuredIntentStrength, 0...1)
+            let measuredMidtoneDepth = targetProfile?.regionalIntent?.midtoneDepth ?? 0
+            let tonalDemand = max(
+                depthDemand,
+                bounded(measuredMidtoneDepth / 0.085, 0...1) * noiseHeadroom
+            )
+            recipe.toneCurveAmount = max(
+                recipe.toneCurveAmount,
+                bounded(0.12 + tonalDemand * 0.34, 0.12...0.46)
+            )
+            recipe.toneCurveStyle = aestheticPlan.tonalStructure == .continuity
+                ? .softHighlights : .cinematic
+            recipe.midtoneBias = min(
+                recipe.midtoneBias,
+                -bounded(measuredMidtoneDepth * 0.44, 0...0.038)
+            )
+            recipe.upperMidtoneSeparation = max(
+                recipe.upperMidtoneSeparation,
+                bounded(0.018 + tonalDemand * 0.042, 0.018...0.060)
+            )
+            recipe.localContrastAmount = max(
+                recipe.localContrastAmount,
+                bounded(0.018 + tonalDemand * 0.052, 0.018...0.070) * noiseHeadroom
+            )
+            recipe.highlightRollOff = max(
+                recipe.highlightRollOff,
+                bounded(aestheticPlan.softHighlightTarget * 0.46, 0.12...0.36)
+            )
+        }
 
         let neutralEvidence = analysis.neutralColorStatistics
         let hasReliableNeutralEvidence = neutralEvidence?.isReliable == true
@@ -2374,15 +2427,24 @@ struct AdaptivePhotographyParameterSolver {
             0...(hasPerson ? 0.075 : 0.13)
         )
 
+        let photographicDepthDemand = usesPhotographicMaster
+            ? bounded((targetProfile?.regionalIntent?.midtoneDepth ?? 0) / 0.08, 0...1)
+            : 0
         recipe.shadowZoneExposureEV = bounded(
-            recoverableShadows * 0.24 * noiseHeadroom,
+            recoverableShadows * 0.24 * noiseHeadroom
+                + photographicDepthDemand * max(0, 0.055 - percentile.p10) * 0.34,
             0...(isNight ? 0.1 : 0.18)
         )
-        recipe.highlightZoneExposureEV = -bounded(recoverableHighlights * 0.7, 0...0.2)
+        recipe.highlightZoneExposureEV = -bounded(
+            recoverableHighlights * 0.7
+                + photographicDepthDemand * max(0, percentile.p90 - 0.72) * 0.18,
+            0...0.2
+        )
         let luminanceResidual = recoverableShadows + recoverableHighlights
-        recipe.luminanceMaskStrength = luminanceResidual < 0.08
+        let rangeTreatmentDemand = max(luminanceResidual, photographicDepthDemand * 0.18)
+        recipe.luminanceMaskStrength = rangeTreatmentDemand < 0.055
             ? 0
-            : bounded(luminanceResidual * 1.1, 0...0.82)
+            : bounded(rangeTreatmentDemand * 1.1, 0...0.82)
 
         if !hasPerson,
            analysis.subjectPriorityProfile.mode == .primarySubject,
@@ -2483,6 +2545,74 @@ struct AdaptivePhotographyParameterSolver {
                 (analysis.averageLuminance - 0.045 - vegetation.averageLuminance) * 0.08,
                 -0.025...0.025
             )
+            if usesPhotographicMaster, let aestheticPlan {
+                // Separate the measured yellow accent from adjacent green
+                // instead of raising global saturation. The hue movement is
+                // only enabled by actual yellow/green pixels in this image.
+                let yellowPresence = bounded(vegetation.yellowColorRatio / 0.30, 0...1)
+                let greenPresence = bounded(vegetation.greenColorRatio / 0.28, 0...1)
+                let warmDemand = aestheticPlan.warmAccentStrength
+                recipe.hsl.yellowHue = -bounded(
+                    warmDemand * yellowPresence * 0.055,
+                    0...0.016
+                )
+                recipe.hsl.yellowSaturation = max(
+                    recipe.hsl.yellowSaturation,
+                    bounded(warmDemand * yellowPresence * 0.72, 0...0.16)
+                )
+                recipe.hsl.yellowLuminance = max(
+                    recipe.hsl.yellowLuminance,
+                    bounded(warmDemand * yellowPresence * 0.16, 0...0.035)
+                )
+                recipe.hsl.greenHue = bounded(
+                    warmDemand * greenPresence * 0.035,
+                    0...0.012
+                )
+                recipe.hsl.greenSaturation = min(
+                    recipe.hsl.greenSaturation,
+                    -bounded(
+                        aestheticPlan.ambientDesaturationStrength * greenPresence * 0.75,
+                        0...0.055
+                    )
+                )
+            }
+        }
+        if usesPhotographicMaster,
+           analysis.vegetationStatistics == nil,
+           let aestheticPlan {
+            // Non-semantic colour-range execution. Hue coverage supports HSL
+            // ranges without claiming that those pixels are leaves or objects.
+            let hue = analysis.hueDistribution
+            let yellowPresence = bounded(hue.yellow / 0.14, 0...1)
+            let orangePresence = bounded(hue.orange / 0.12, 0...1)
+            let greenPresence = bounded(hue.green / 0.20, 0...1)
+            let coolPresence = bounded((hue.cyan + hue.blue) / 0.20, 0...1)
+            recipe.hsl.orangeSaturation = bounded(
+                aestheticPlan.warmAccentStrength * orangePresence * 0.62,
+                0...0.13
+            )
+            recipe.hsl.yellowSaturation = bounded(
+                aestheticPlan.warmAccentStrength * yellowPresence * 0.70,
+                0...0.15
+            )
+            recipe.hsl.yellowLuminance = bounded(
+                aestheticPlan.warmAccentStrength * yellowPresence * 0.13,
+                0...0.03
+            )
+            recipe.hsl.greenSaturation = -bounded(
+                aestheticPlan.ambientDesaturationStrength * greenPresence * 0.72,
+                0...0.05
+            )
+            recipe.hsl.cyanSaturation = bounded(
+                recipe.hsl.cyanSaturation
+                    - aestheticPlan.ambientDesaturationStrength * coolPresence * 0.52,
+                -0.055...0.035
+            )
+            recipe.hsl.blueSaturation = bounded(
+                recipe.hsl.blueSaturation
+                    - aestheticPlan.ambientDesaturationStrength * coolPresence * 0.58,
+                -0.065...0.04
+            )
         }
         if let sky = analysis.skyStatistics,
            analysis.skyMask?.qualityAssessment.isUsable == true {
@@ -2520,15 +2650,18 @@ struct AdaptivePhotographyParameterSolver {
                 analysis.skyStatistics?.averageSaturation ?? 0,
                 max(0, analysis.blueAverage - analysis.redAverage)
             )
+            let ambientColorEvidence = usesPhotographicMaster
+                ? bounded(coolPresence / 0.08, 0...1)
+                : 1
             recipe.hsl.cyanSaturation = bounded(
                 recipe.hsl.cyanSaturation
-                    - aestheticPlan.ambientDesaturationStrength * 0.16
+                    - aestheticPlan.ambientDesaturationStrength * 0.16 * ambientColorEvidence
                     + coolPresence * aestheticPlan.environmentCoolStrength * 0.035,
                 -0.075...0.045
             )
             recipe.hsl.blueSaturation = bounded(
                 recipe.hsl.blueSaturation
-                    - aestheticPlan.ambientDesaturationStrength * 0.18
+                    - aestheticPlan.ambientDesaturationStrength * 0.18 * ambientColorEvidence
                     + coolPresence * aestheticPlan.environmentCoolStrength * 0.04,
                 -0.085...0.055
             )
@@ -2698,6 +2831,19 @@ struct AdaptivePhotographyParameterSolver {
                 recipe.midtoneWarmAmount = 0
                 recipe.highlightWarmAmount = 0
                 recipe.colorContrast = 0
+            } else if usesPhotographicMaster {
+                // A tonal objective is not permission to invent a colour look.
+                // Keep the verified tonal curve but leave all colour grading
+                // neutral when the source provides no reliable colour relation.
+                recipe.cinematicColorGradeMode = .legacy
+                recipe.colorGradeIntensity = 0
+                recipe.shadowCoolAmount = 0
+                recipe.midtoneCoolAmount = 0
+                recipe.midtoneWarmAmount = 0
+                recipe.highlightWarmAmount = 0
+                recipe.colorContrast = 0
+                recipe.rgbCurves = .identity
+                recipe.tonalColorGrade = .neutral
             }
             switch aestheticPlan.tonalStructure {
             case .spatialHierarchy, .restrainedDepth:

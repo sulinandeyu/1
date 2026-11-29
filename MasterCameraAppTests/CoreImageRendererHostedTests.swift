@@ -184,7 +184,7 @@ final class CoreImageRendererHostedTests: XCTestCase {
         )
         let plan = try XCTUnwrap(decision.adaptiveRegionalTonePlan)
         XCTAssertFalse(plan.adjustments.isEmpty)
-        XCTAssertEqual(target.hypothesisIdentifier, "B-production-measured-color-separation")
+        XCTAssertEqual(target.hypothesisIdentifier, "B-production-photographic-master-v2")
 
         let renderer = CoreImageRenderer()
         let globalOnly = try renderer.renderAutomaticEdit(
@@ -224,6 +224,41 @@ final class CoreImageRendererHostedTests: XCTestCase {
             XCTAssertNotEqual(result.qualityCheck?.status, .failed)
             XCTAssertNotNil(result.decision)
         }
+    }
+
+    func testPhotographicMasterNormalShutterDoesNotCollapseToLegacyIndoorMicroEdit() throws {
+        let source = try productionJPEG(width: 176, height: 128, variant: .indoorNeutral)
+        let input = CapturedPhoto(
+            originalImageData: source,
+            capturedAt: Date(timeIntervalSince1970: 1_800_000_120)
+        )
+        let current = try PhotoProcessingPipeline(
+            configuration: .current,
+            referenceMatcher: nil
+        ).process(input)
+        let legacy = try PhotoProcessingPipeline(
+            configuration: .legacyProductionRollback,
+            referenceMatcher: nil
+        ).process(input)
+        let currentImpact = meanAbsoluteDifference(source, current.editedImageData)
+        let legacyImpact = meanAbsoluteDifference(source, legacy.editedImageData)
+
+        XCTAssertEqual(
+            ProcessingConfiguration.current.productionAutomaticEditMode,
+            .photographicMasterV2
+        )
+        XCTAssertNotEqual(current.qualityCheck?.status, .failed)
+        XCTAssertGreaterThan(currentImpact, 0.006)
+        XCTAssertGreaterThan(
+            currentImpact,
+            legacyImpact + 0.002,
+            "The normal-shutter master must not collapse to the former near-neutral indoor edit."
+        )
+        XCTAssertFalse(
+            current.processingDiagnostics?.candidateEvaluations.contains { $0.status == .skipped } ?? true,
+            "The photographic master must evaluate every substantive low-resolution candidate."
+        )
+        XCTAssertNotEqual(current.decision?.recipe.toneCurveAmount, 0)
     }
 
     func testIntentionalGroundToneRequiresExecutedReceiptAndKeepsProtectedWhiteSubject() throws {
@@ -397,6 +432,7 @@ final class CoreImageRendererHostedTests: XCTestCase {
             initialQualityCheck: initialQuality,
             initialRecipe: recipe,
             target: target,
+            aestheticPlan: nil,
             analysis: analysis,
             expectedRegions: [],
             adaptiveRegionalTonePlan: nil

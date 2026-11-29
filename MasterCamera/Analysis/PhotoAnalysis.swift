@@ -93,6 +93,14 @@ struct PhotoAnalysis: Equatable, Sendable {
     /// Class-level semantic regions from the bundled panoptic model. Empty means
     /// unavailable/unsupported, never "the image contains no objects".
     var semanticObjectRegions: [SemanticObjectRegion] = []
+    /// Display-referred luminance percentiles measured from the same decoded
+    /// pixels used by the rest of `PhotoAnalyzer`. These are endpoint and
+    /// midtone evidence; they are not a claim about recoverable RAW data.
+    var luminancePercentiles: LuminancePercentileStatistics = .neutral
+    /// Whole-frame colour-range evidence. It is deliberately named a range
+    /// measurement rather than semantic recognition: a yellow pixel is not
+    /// automatically a leaf, and a blue pixel is not automatically sky.
+    var hueDistribution: HueDistributionStatistics = .neutral
 
     var visualSceneUnderstanding: VisualSceneUnderstandingResult {
         VisualSceneUnderstandingResult.make(from: self)
@@ -365,7 +373,7 @@ struct PhotoAnalysis: Equatable, Sendable {
         let semanticRegions = semanticObjectRegions
             .map(\.traceSummary)
             .joined(separator: " | ")
-        return "\(base) sceneProfile=[\(context.sceneProfile.weightSummary)] subjectProfile=[\(subjectPriorityProfile.traceSummary)] semanticRegions=[\(semanticRegions)]"
+        return "\(base) percentiles=[\(luminancePercentiles.traceSummary)] hueRanges=[\(hueDistribution.traceSummary)] sceneProfile=[\(context.sceneProfile.weightSummary)] subjectProfile=[\(subjectPriorityProfile.traceSummary)] semanticRegions=[\(semanticRegions)]"
     }
 
     static let fallback = PhotoAnalysis(
@@ -409,6 +417,68 @@ struct PhotoAnalysis: Equatable, Sendable {
         architectureStatistics: nil,
         semanticLabels: []
     )
+}
+
+struct LuminancePercentileStatistics: Equatable, Sendable {
+    let p01: Float
+    let p05: Float
+    let p10: Float
+    let p50: Float
+    let p90: Float
+    let p95: Float
+    let p99: Float
+
+    static let neutral = LuminancePercentileStatistics(
+        p01: 0,
+        p05: 0,
+        p10: 0,
+        p50: 0.5,
+        p90: 1,
+        p95: 1,
+        p99: 1
+    )
+
+    var traceSummary: String {
+        String(
+            format: "P01=%.3f/P05=%.3f/P10=%.3f/P50=%.3f/P90=%.3f/P95=%.3f/P99=%.3f",
+            p01, p05, p10, p50, p90, p95, p99
+        )
+    }
+}
+
+struct HueDistributionStatistics: Equatable, Sendable {
+    let red: Float
+    let orange: Float
+    let yellow: Float
+    let green: Float
+    let cyan: Float
+    let blue: Float
+    let purple: Float
+    let magenta: Float
+    let chromaticCoverage: Float
+
+    static let neutral = HueDistributionStatistics(
+        red: 0,
+        orange: 0,
+        yellow: 0,
+        green: 0,
+        cyan: 0,
+        blue: 0,
+        purple: 0,
+        magenta: 0,
+        chromaticCoverage: 0
+    )
+
+    var hasUsableColorRangeEvidence: Bool {
+        chromaticCoverage >= 0.015
+    }
+
+    var traceSummary: String {
+        String(
+            format: "R=%.3f/O=%.3f/Y=%.3f/G=%.3f/C=%.3f/B=%.3f/P=%.3f/M=%.3f chromatic=%.3f",
+            red, orange, yellow, green, cyan, blue, purple, magenta, chromaticCoverage
+        )
+    }
 }
 
 /// Evidence for a possible neutral reference in the current rendered image.

@@ -1,18 +1,40 @@
 import Foundation
 
+enum ProductionAutomaticEditMode: String, Equatable, Sendable {
+    case legacyMeasuredV1
+    case photographicMasterV2
+}
+
 struct ProcessingConfiguration: Equatable, Sendable {
     let analysis: AnalysisConfiguration
     let quality: QualityConfiguration
     let portrait: PortraitConfiguration
     let referenceValidation: ReferenceValidationConfiguration
     let diagnosticValidation: DiagnosticValidationConfiguration
+    let productionAutomaticEditMode: ProductionAutomaticEditMode
 
-    static let current = ProcessingConfiguration(
+    static var current: ProcessingConfiguration {
+        return ProcessingConfiguration(
+            analysis: .default,
+            quality: .default,
+            portrait: .default,
+            referenceValidation: .diagnosticImportsOnly,
+            diagnosticValidation: .diagnosticImportsOnly,
+            // PT-AUTOCOLOR-001: the development branch's normal shutter now
+            // exercises the same pixel-driven master that is under validation.
+            // `legacyProductionRollback` below remains an explicit rollback;
+            // public release still requires Apple CI and real-device approval.
+            productionAutomaticEditMode: .photographicMasterV2
+        )
+    }
+
+    static let legacyProductionRollback = ProcessingConfiguration(
         analysis: .default,
         quality: .default,
         portrait: .default,
         referenceValidation: .diagnosticImportsOnly,
-        diagnosticValidation: .diagnosticImportsOnly
+        diagnosticValidation: .diagnosticImportsOnly,
+        productionAutomaticEditMode: .legacyMeasuredV1
     )
 
     /// PT-LEARN-007 internal-only inverse-expression verification. Formal B is
@@ -23,7 +45,8 @@ struct ProcessingConfiguration: Equatable, Sendable {
         quality: .default,
         portrait: .default,
         referenceValidation: .disabled,
-        diagnosticValidation: .ptLearnOracleOnly
+        diagnosticValidation: .ptLearnOracleOnly,
+        productionAutomaticEditMode: .legacyMeasuredV1
     )
 }
 

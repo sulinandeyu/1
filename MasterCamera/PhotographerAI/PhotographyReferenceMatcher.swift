@@ -511,14 +511,235 @@ struct PhotographyTargetProfile: Equatable, Sendable {
         )
     }
 
-    /// PT-PRODUCTION-001: chooses the formal B photographic direction from
-    /// current-image measurements. This is deliberately not a scene-to-look
-    /// mapping: a colour-separated treatment is eligible only when the pixels
-    /// contain a reliable warm accent, a low-chroma environment and usable
-    /// regional evidence. Otherwise production keeps a measured natural target
-    /// while still allowing exposure, tone and reliable local relationships to
-    /// be solved from the image.
+    /// PT-PRODUCTION-001: builds one complete photographic master from the
+    /// current image. Tonal structure, colour relationships and local targets
+    /// are independent evidence channels: missing warm/cool evidence keeps the
+    /// colour grade neutral, but no longer erases a supported tonal or spatial
+    /// objective. No scene name, reference T, file name or inverse parameter is
+    /// read here.
     static func measuredProduction(
+        analysis: PhotoAnalysis,
+        problems: PhotoProblemReport
+    ) -> PhotographyTargetProfile {
+        let continuity = measuredBaseline(analysis: analysis, problems: problems)
+        let source = analysis
+        let noiseHeadroom = (1 - source.noiseEstimate * 2.8).clamped(to: 0.28...1)
+        let portraitColorScale: Float = source.containsPersonEvidence ? 0.18 : 1
+
+        let ground = source.groundMask?.qualityAssessment.isUsable == true
+            ? source.groundStatistics : nil
+        let vegetation = source.vegetationMask?.qualityAssessment.isUsable == true
+            ? source.vegetationStatistics : nil
+        let sky = source.skyMask?.qualityAssessment.isUsable == true
+            ? source.skyStatistics : nil
+        let architecture = source.architectureMask?.qualityAssessment.isUsable == true
+            ? source.architectureStatistics : nil
+        let usableMasks: [NormalizedPhotoMask] = [
+            source.groundMask,
+            source.vegetationMask,
+            source.skyMask,
+            source.architectureMask,
+            source.waterMask
+        ].compactMap { mask in
+            guard let mask, mask.qualityAssessment.isUsable else { return nil }
+            return mask
+        }
+        let semanticRegionalEvidence = (Float(usableMasks.count) / 3).clamped(to: 0...1)
+        // Missing semantic masks do not make the image information-free.
+        // Percentiles, spatial gradients and colour ranges may support global
+        // or range operations, but are never reported as identified objects.
+        let rangeAndSpatialEvidence = (
+            source.spatialLuminanceVariance * 2.4
+                + source.hueDistribution.chromaticCoverage * 0.55
+                + max(0, source.luminancePercentiles.p90 - source.luminancePercentiles.p10) * 0.22
+        ).clamped(to: 0...0.72)
+        let regionalEvidence = max(semanticRegionalEvidence, rangeAndSpatialEvidence)
+        let reliableCoverage = usableMasks
+            .map(\.activeCoverage)
+            .reduce(0, +)
+            .clamped(to: 0...0.92)
+
+        let warmAccentEvidence: Float = vegetation.map { statistics in
+            let yellowPresence = (statistics.yellowColorRatio / 0.34).clamped(to: 0...1)
+            let yellowSeparation = (
+                (statistics.yellowColorRatio - statistics.greenColorRatio * 0.45) / 0.30
+            ).clamped(to: 0...1)
+            let colorHeadroom = ((0.58 - statistics.averageSaturation) / 0.58)
+                .clamped(to: 0.18...1)
+            return (yellowPresence * 0.58 + yellowSeparation * 0.42) * colorHeadroom
+        } ?? {
+            let hue = source.hueDistribution
+            let warmCoverage = hue.orange + hue.yellow
+            let presence = (warmCoverage / 0.24).clamped(to: 0...1)
+            let separation = ((warmCoverage - hue.green * 0.38) / 0.18)
+                .clamped(to: 0...1)
+            return (presence * 0.58 + separation * 0.42)
+                * (source.averageSaturation / 0.24).clamped(to: 0.22...1)
+        }()
+        let lowChromaRegions = [ground, sky, architecture].compactMap { $0 }
+        let neutralEnvironmentEvidence: Float = {
+            guard !lowChromaRegions.isEmpty else {
+                return ((0.28 - source.averageSaturation) / 0.28).clamped(to: 0...0.55)
+            }
+            return lowChromaRegions.map {
+                ((0.32 - $0.averageSaturation) / 0.32).clamped(to: 0...1)
+            }.reduce(0, +) / Float(lowChromaRegions.count)
+        }()
+        let hierarchyEvidence: Float = {
+            guard let ground, let vegetation else { return 0 }
+            let luminanceDominance = (
+                max(0, ground.averageLuminance - vegetation.averageLuminance) / 0.24
+            ).clamped(to: 0...1)
+            let saturationAdvantage = (
+                max(0, vegetation.averageSaturation - ground.averageSaturation) / 0.24
+            ).clamped(to: 0...1)
+            return (luminanceDominance * 0.48 + saturationAdvantage * 0.52) * noiseHeadroom
+        }()
+
+        let recoverableHighlights = max(0, source.highlightRatio - source.whiteRatio)
+        let contrastOpportunity = max(0, 0.60 - source.contrastRange)
+        let midtoneDepth = (
+            0.018
+                + max(0, source.averageLuminance - 0.43) * 0.10
+                + contrastOpportunity * 0.10
+                + hierarchyEvidence * 0.025
+        ).clamped(to: 0.018...0.085) * noiseHeadroom
+        let tonalStructure: AestheticTonalStructure
+        if usableMasks.count >= 2 && hierarchyEvidence >= 0.20 {
+            tonalStructure = .spatialHierarchy
+        } else if recoverableHighlights >= 0.055 || source.contrastRange >= 0.62 {
+            tonalStructure = .restrainedDepth
+        } else {
+            tonalStructure = .continuity
+        }
+
+        let mixedLightProtection = (1 - source.mixedLightScore * 1.5).clamped(to: 0.35...1)
+        let environmentCoolStrength = (
+            neutralEnvironmentEvidence
+                * (0.08 + regionalEvidence * 0.18)
+                * mixedLightProtection
+                * portraitColorScale
+        ).clamped(to: 0...0.28)
+        let warmAccentStrength = (
+            warmAccentEvidence * (0.10 + regionalEvidence * 0.18) * portraitColorScale
+        ).clamped(to: 0...0.27)
+        let ambientDesaturationStrength = (
+            neutralEnvironmentEvidence * 0.075 * portraitColorScale
+        ).clamped(to: 0...0.075)
+        let warmCoolSeparation = (
+            warmAccentEvidence
+                * neutralEnvironmentEvidence
+                * max(0.22, regionalEvidence)
+                * portraitColorScale
+        ).clamped(to: 0...0.30)
+        let neutralProtection = source.neutralColorStatistics.map {
+            ($0.isReliable ? 0.64 + $0.confidence * 0.28 : 0.58)
+                .clamped(to: 0.58...0.94)
+        } ?? 0.62
+
+        let groundTarget = ground.map { statistics in
+            let dominance = max(0, statistics.averageLuminance - (vegetation?.averageLuminance ?? source.averageLuminance))
+            let lowChroma = ((0.28 - statistics.averageSaturation) / 0.28).clamped(to: 0...1)
+            return (
+                statistics.averageLuminance
+                    - (0.032 + dominance * 0.48 + hierarchyEvidence * 0.052) * lowChroma
+            ).clamped(to: 0.21...0.68)
+        }
+        let vegetationTarget = vegetation.map { statistics in
+            let darkDeficit = max(0, source.averageLuminance - statistics.averageLuminance)
+            return (statistics.averageLuminance + darkDeficit * warmAccentEvidence * 0.10)
+                .clamped(to: 0.20...0.68)
+        }
+        let skyTarget = sky.map { statistics in
+            let highlightPressure = max(0, statistics.highlightRatio - 0.07)
+            return (statistics.averageLuminance - min(0.055, highlightPressure * 0.12))
+                .clamped(to: 0.48...0.88)
+        }
+        let architectureTarget = architecture.map { statistics in
+            let highlightPressure = max(0, statistics.highlightRatio - 0.08)
+            return (statistics.averageLuminance - min(0.025, highlightPressure * 0.06))
+                .clamped(to: 0.22...0.72)
+        }
+        let intent = AestheticRegionalTargetIntent(
+            tonalStructure: tonalStructure,
+            groundLuminanceTarget: groundTarget,
+            vegetationLuminanceTarget: vegetationTarget,
+            skyLuminanceTarget: skyTarget,
+            architectureLuminanceTarget: architectureTarget,
+            groundVegetationDeltaTarget: (groundTarget != nil && vegetationTarget != nil)
+                ? groundTarget! - vegetationTarget! : nil,
+            selectiveColorStrength: warmAccentStrength,
+            midtoneDepth: midtoneDepth,
+            environmentCoolStrength: environmentCoolStrength,
+            warmAccentStrength: warmAccentStrength,
+            ambientDesaturationStrength: ambientDesaturationStrength,
+            shadowCoolTarget: (environmentCoolStrength * (0.62 + hierarchyEvidence * 0.22))
+                .clamped(to: 0...0.34),
+            midtoneCoolTarget: (environmentCoolStrength * 0.38).clamped(to: 0...0.20),
+            highlightWarmTarget: (warmAccentStrength * 0.16).clamped(to: 0...0.04),
+            neutralHighlightProtectionTarget: neutralProtection,
+            warmCoolSeparationTarget: warmCoolSeparation,
+            softHighlightTarget: (0.30 + recoverableHighlights * 1.8)
+                .clamped(to: 0.30...0.74)
+        )
+        let targetLuminance = (
+            continuity.resolvedTarget.luminance - midtoneDepth * 0.34
+        ).clamped(to: 0.23...0.70)
+        let targetContrast = (
+            source.contrastRange
+                + contrastOpportunity * 0.20 * noiseHeadroom
+                - max(0, source.contrastRange - 0.72) * 0.18
+        ).clamped(to: 0.42...0.78)
+        let base = continuity.resolvedTarget
+        let resolved = AdaptivePhotographyTarget(
+            luminance: targetLuminance,
+            luminanceMinimum: (targetLuminance - 0.055).clamped(to: 0.18...0.66),
+            luminanceMaximum: (targetLuminance + 0.060).clamped(to: 0.30...0.76),
+            contrast: targetContrast,
+            shadowRatio: base.shadowRatio,
+            highlightRatio: base.highlightRatio,
+            saturation: (base.saturation - ambientDesaturationStrength * 0.05)
+                .clamped(to: 0.08...0.48),
+            atmosphereProtection: base.atmosphereProtection,
+            rationale: String(
+                format: "正式 B 摄影母版由本图测量：结构=%@、影调深度 %.3f、层级证据 %.3f、暖色重点 %.3f、中性环境 %.3f、语义区域 %.3f、范围/空间证据 %.3f。",
+                tonalStructure.rawValue,
+                midtoneDepth,
+                hierarchyEvidence,
+                warmAccentEvidence,
+                neutralEnvironmentEvidence,
+                semanticRegionalEvidence,
+                rangeAndSpatialEvidence
+            )
+        )
+        return PhotographyTargetProfile(
+            hypothesisIdentifier: "B-production-photographic-master-v2",
+            baselineTarget: continuity.baselineTarget,
+            resolvedTarget: resolved,
+            referenceMatch: .unavailable("正式 B 只读取当前照片；不读取 T、反求参数或场景预设。"),
+            referenceInfluence: 0,
+            localContrastTarget: (
+                source.contrastRange
+                    + 0.018
+                    + contrastOpportunity * 0.18 * noiseHeadroom
+                    + reliableCoverage * 0.012
+            ).clamped(to: source.contrastRange...(source.contrastRange + 0.07)),
+            regionalColorSeparationTarget: max(warmAccentStrength, warmCoolSeparation),
+            subjectBackgroundDeltaTarget: continuity.subjectBackgroundDeltaTarget,
+            regionalIntent: intent,
+            rationale: [
+                resolved.rationale,
+                "PT-PRODUCTION-001：影调、颜色和区域目标分别由证据驱动；颜色证据不足不会清零已成立的影调目标。",
+                "对象区域执行仍要求真实可用语义蒙版；缺少蒙版时只使用如实记录的亮度范围、颜色范围和空间梯度。人物只允许摄影光色调整并保留原始肤色与纹理。"
+            ],
+            preservedProperties: continuity.preservedProperties
+        )
+    }
+
+    /// Rollback baseline for non-internal builds while the photographic master
+    /// is undergoing real-image review. This is the exact former production
+    /// target selection logic.
+    static func measuredProductionLegacy(
         analysis: PhotoAnalysis,
         problems: PhotoProblemReport
     ) -> PhotographyTargetProfile {
