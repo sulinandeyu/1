@@ -2402,7 +2402,7 @@ final class PhotoProcessingPipeline {
             ProcessInfo.processInfo.systemUptime - evaluationStart
         )
         AppLogger.imageEngine.info(
-            "候选预算实测：mode=\(configuration.productionAutomaticEditMode.rawValue, privacy: .public) plans=\(plans.count) evaluated=\(evaluations.filter { $0.status != .skipped }.count) skipped=\(evaluations.filter { $0.status == .skipped }.count) elapsed=\(totalCandidateDuration)ms；photographicMaster 使用低分辨率预览评估全部摄影意图，完整分辨率仍只渲染优胜方案。"
+            "候选预算实测：mode=\(self.configuration.productionAutomaticEditMode.rawValue, privacy: .public) plans=\(plans.count) evaluated=\(evaluations.filter { $0.status != .skipped }.count) skipped=\(evaluations.filter { $0.status == .skipped }.count) elapsed=\(totalCandidateDuration)ms；photographicMaster 使用低分辨率预览评估全部摄影意图，完整分辨率仍只渲染优胜方案。"
         )
 
         guard
