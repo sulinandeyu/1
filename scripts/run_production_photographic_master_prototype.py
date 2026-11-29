@@ -239,7 +239,13 @@ def make_new_contract(measurement: dict, regions: dict) -> tuple[dict, dict]:
     hsl = np.zeros((8, 3), np.float32)
     red, orange, yellow, green, cyan, blue, purple, magenta = hue_ratios
     chroma_confidence = clamp(measurement["average_saturation"] / 0.20, 0.18, 1.0)
-    warm_presence = clamp((orange + yellow) / 0.22, 0.0, 1.0) * chroma_confidence
+    warm_coverage = orange + yellow
+    warm_selectivity = clamp(1.0 - max(0.0, warm_coverage - 0.38) / 0.55, 0.12, 1.0)
+    warm_presence = (
+        clamp(warm_coverage / 0.22, 0.0, 1.0)
+        * chroma_confidence
+        * warm_selectivity
+    )
     green_presence = clamp(green / 0.24, 0.0, 1.0)
     cool_presence = clamp((cyan + blue) / 0.20, 0.0, 1.0)
     hsl[1] = [-0.008 * warm_presence, 0.14 * warm_presence, 0.012 * warm_presence]
@@ -308,6 +314,8 @@ def make_new_contract(measurement: dict, regions: dict) -> tuple[dict, dict]:
         "shadow_protection": shadow_protection,
         "highlight_pressure": highlight_pressure,
         "warm_presence": warm_presence,
+        "warm_coverage": warm_coverage,
+        "warm_selectivity": warm_selectivity,
         "green_presence": green_presence,
         "cool_presence": cool_presence,
         "colour_relationship": colour_relationship,
@@ -378,7 +386,7 @@ def main() -> int:
     overview_panels = []
     report = {
         "status": "WINDOWS_CONTRACT_PROJECTION_NOT_APPLE_CORE_IMAGE",
-        "rule_ids": ["PT-PRODUCTION-001", "PT-RENDER-001"],
+        "rule_ids": ["PT-PRODUCTION-001", "PT-RENDER-001", "PT-AUTOCOLOR-001"],
         "target_usage": "T is post-hoc evaluation only; it is not supplied to analysis or parameter solving.",
         "scenes": {},
     }
