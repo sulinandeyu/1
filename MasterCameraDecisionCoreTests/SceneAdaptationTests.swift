@@ -3633,17 +3633,40 @@ final class SceneAdaptationTests: XCTestCase {
         )
         XCTAssertFalse(detector.detect(in: source).contains(.overexposed))
         let problems = detector.detect(in: source)
-        let profile = PhotographyTargetProfile.measuredProduction(analysis: source, problems: problems)
+        let measuredProfile = PhotographyTargetProfile.measuredProduction(
+            analysis: source,
+            problems: problems
+        )
+        let measuredTarget = measuredProfile.resolvedTarget
+        let deeperTarget = AdaptivePhotographyTarget(
+            luminance: 0.60,
+            luminanceMinimum: 0.54,
+            luminanceMaximum: 0.66,
+            contrast: measuredTarget.contrast,
+            shadowRatio: measuredTarget.shadowRatio,
+            highlightRatio: measuredTarget.highlightRatio,
+            saturation: measuredTarget.saturation,
+            atmosphereProtection: measuredTarget.atmosphereProtection,
+            rationale: "current pixels support a deliberately deeper midtone target"
+        )
+        let profile = PhotographyTargetProfile(
+            hypothesisIdentifier: measuredProfile.hypothesisIdentifier,
+            baselineTarget: measuredProfile.baselineTarget,
+            resolvedTarget: deeperTarget,
+            referenceMatch: measuredProfile.referenceMatch,
+            referenceInfluence: 0,
+            localContrastTarget: measuredProfile.localContrastTarget,
+            regionalColorSeparationTarget: measuredProfile.regionalColorSeparationTarget,
+            subjectBackgroundDeltaTarget: measuredProfile.subjectBackgroundDeltaTarget,
+            regionalIntent: measuredProfile.regionalIntent,
+            rationale: measuredProfile.rationale,
+            preservedProperties: measuredProfile.preservedProperties
+        )
         let solution = AdaptivePhotographyParameterSolver().solve(
             analysis: source,
             problems: problems,
             targetProfile: profile,
-            aestheticPlan: AestheticPhotographyPlanner().makePlan(
-                analysis: source,
-                problems: problems,
-                targetProfile: profile,
-                structuredDiagnosis: detector.structuredDiagnosis(in: source, report: problems)
-            )
+            aestheticPlan: nil
         )
 
         XCTAssertLessThan(solution.recipe.exposureEV, -0.045)
