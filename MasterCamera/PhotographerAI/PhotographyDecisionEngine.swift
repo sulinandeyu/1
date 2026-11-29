@@ -2331,7 +2331,22 @@ struct AdaptivePhotographyParameterSolver {
 
         let depthTarget = target.contrast
         let contrastDeficit = depthTarget - analysis.contrastRange
-        recipe.contrast = bounded(1 + contrastDeficit * 0.16, 0.97...1.095)
+        // PT-TONE-003 / PT-AUTOCOLOR-001: the target is a measured output
+        // relationship, not a request for a tiny slider movement.  The former
+        // 0.16 response left genuinely flat images below the technical minimum
+        // even when the requested contrast was substantially higher.  Scale the
+        // response with recoverable endpoint/noise headroom while retaining the
+        // legacy response for the rollback path.
+        let contrastResponse: Float = usesPhotographicMaster
+            ? (0.30 + noiseHeadroom * 0.10)
+            : 0.16
+        let contrastBounds: ClosedRange<Float> = usesPhotographicMaster
+            ? 0.95...1.18
+            : 0.97...1.095
+        recipe.contrast = bounded(
+            1 + contrastDeficit * contrastResponse,
+            contrastBounds
+        )
         recipe.toneCurveAmount = abs(contrastDeficit) < 0.025
             ? 0
             : bounded(abs(contrastDeficit) * 0.9, 0...0.62)
@@ -2366,7 +2381,11 @@ struct AdaptivePhotographyParameterSolver {
                 recipe.toneCurveAmount,
                 bounded(0.12 + tonalDemand * 0.34, 0.12...0.46)
             )
+            // Continuity does not mean flatness. A strongly measured contrast
+            // deficit needs a midtone-separating curve; reserve the softer
+            // shoulder-only curve for sources already near their depth target.
             recipe.toneCurveStyle = aestheticPlan.tonalStructure == .continuity
+                && contrastDeficit < 0.10
                 ? .softHighlights : .cinematic
             recipe.midtoneBias = min(
                 recipe.midtoneBias,
@@ -2587,16 +2606,21 @@ struct AdaptivePhotographyParameterSolver {
             let orangePresence = bounded(hue.orange / 0.12, 0...1)
             let greenPresence = bounded(hue.green / 0.20, 0...1)
             let coolPresence = bounded((hue.cyan + hue.blue) / 0.20, 0...1)
+            let warmCoverage = hue.orange + hue.yellow
+            let warmRangeSelectivity = bounded(
+                1 - max(0, warmCoverage - 0.38) / 0.55,
+                0.12...1
+            )
             recipe.hsl.orangeSaturation = bounded(
-                aestheticPlan.warmAccentStrength * orangePresence * 0.62,
+                aestheticPlan.warmAccentStrength * orangePresence * warmRangeSelectivity * 0.62,
                 0...0.13
             )
             recipe.hsl.yellowSaturation = bounded(
-                aestheticPlan.warmAccentStrength * yellowPresence * 0.70,
+                aestheticPlan.warmAccentStrength * yellowPresence * warmRangeSelectivity * 0.70,
                 0...0.15
             )
             recipe.hsl.yellowLuminance = bounded(
-                aestheticPlan.warmAccentStrength * yellowPresence * 0.13,
+                aestheticPlan.warmAccentStrength * yellowPresence * warmRangeSelectivity * 0.13,
                 0...0.03
             )
             recipe.hsl.greenSaturation = -bounded(

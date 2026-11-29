@@ -2686,9 +2686,15 @@ final class PhotoProcessingPipeline {
 
         if set.contains(.tooFlat), !set.contains(.neutralLuminanceLoss) {
             let residual = max(0, target.contrast - measured.contrastRange)
-            recipe.toneCurveAmount += (residual * 0.5).clamped(to: 0...0.18)
-            recipe.contrast += (residual * 0.12).clamped(to: 0...0.035)
-            recipe.localContrastAmount += (residual * 0.16).clamped(to: 0...0.055)
+            // This is driven by the measured post-render residual. The former
+            // correction changed a flat 0.20 span by only ~0.004 and then
+            // rejected B. Correct the operators responsible for depth instead
+            // of brightening the frame or relaxing the quality threshold.
+            recipe.toneCurveStyle = .cinematic
+            recipe.toneCurveAmount += (residual * 0.92).clamped(to: 0...0.28)
+            recipe.contrast += (residual * 0.72).clamped(to: 0...0.17)
+            recipe.localContrastAmount += (residual * 0.34).clamped(to: 0...0.10)
+            recipe.upperMidtoneSeparation += (residual * 0.24).clamped(to: 0...0.065)
         }
 
         if set.contains(.tooHarsh) || set.contains(.overprocessedDetail) {
@@ -2721,6 +2727,28 @@ final class PhotoProcessingPipeline {
             recipe.hsl.cyanSaturation = min(recipe.hsl.cyanSaturation, 0)
             recipe.hsl.blueSaturation = min(recipe.hsl.blueSaturation, 0)
             recipe.hsl.greenSaturation = min(recipe.hsl.greenSaturation, 0)
+            if set.contains(.globalWarmCast) {
+                // A global warm-cast failure means selective warm operations
+                // escaped their intended role. Remove only their positive gain;
+                // do not neutralize the whole photograph or disable the check.
+                recipe.hsl.orangeSaturation = min(0, recipe.hsl.orangeSaturation)
+                recipe.hsl.yellowSaturation = min(0, recipe.hsl.yellowSaturation)
+                recipe.hsl.yellowLuminance = min(0, recipe.hsl.yellowLuminance)
+                recipe.midtoneWarmAmount = 0
+                recipe.highlightWarmAmount = 0
+                recipe.tonalColorGrade = ProfessionalTonalColorGrade(
+                    shadows: recipe.tonalColorGrade.shadows,
+                    midtones: recipe.tonalColorGrade.midtones,
+                    highlights: TonalColorVector(
+                        red: recipe.tonalColorGrade.highlights.red,
+                        green: recipe.tonalColorGrade.highlights.green,
+                        blue: recipe.tonalColorGrade.highlights.blue,
+                        amount: 0
+                    ),
+                    neutralChromaProtection: recipe.tonalColorGrade.neutralChromaProtection,
+                    highlightNeutralProtection: recipe.tonalColorGrade.highlightNeutralProtection
+                )
+            }
         }
 
         if !set.isDisjoint(with: [.portraitRegionOverAltered, .portraitTextureAltered, .skinToneDrift]) {

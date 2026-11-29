@@ -573,8 +573,18 @@ struct PhotographyTargetProfile: Equatable, Sendable {
             let presence = (warmCoverage / 0.24).clamped(to: 0...1)
             let separation = ((warmCoverage - hue.green * 0.38) / 0.18)
                 .clamped(to: 0...1)
+            // PT-COLOR-003 / PT-AUTOCOLOR-001: a colour that occupies most of
+            // the frame is an ambient cast or dominant palette, not a selective
+            // accent.  Treating 90% orange pixels as an "accent" caused the
+            // range HSL pass to warm the entire photograph and trip the real
+            // global-cast safety check.  Selectivity is measured continuously;
+            // no scene label or autumn preset participates.
+            let selectivity = (
+                1 - max(0, warmCoverage - 0.38) / 0.55
+            ).clamped(to: 0.12...1)
             return (presence * 0.58 + separation * 0.42)
                 * (source.averageSaturation / 0.24).clamped(to: 0.22...1)
+                * selectivity
         }()
         let lowChromaRegions = [ground, sky, architecture].compactMap { $0 }
         let neutralEnvironmentEvidence: Float = {
