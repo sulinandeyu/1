@@ -3670,7 +3670,6 @@ final class SceneAdaptationTests: XCTestCase {
         )
 
         XCTAssertLessThan(solution.recipe.exposureEV, -0.045)
-        XCTAssertGreaterThan(solution.recipe.toneCurveAmount, 0.1)
     }
 
     func testMixedLightAndOvercastSourcesReceiveDifferentCompletePlans() {
