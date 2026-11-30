@@ -363,9 +363,9 @@ struct AestheticRegionalTargetIntent: Equatable, Sendable {
     /// directions, not only magnitudes.  The vectors are derived from this
     /// image's competing hue ranges and neutral evidence so unrelated photos do
     /// not all receive the former fixed blue-shadow / orange-highlight vectors.
-    let shadowColorVectorTarget: TonalColorVector = .neutral
-    let midtoneColorVectorTarget: TonalColorVector = .neutral
-    let highlightColorVectorTarget: TonalColorVector = .neutral
+    let shadowColorVectorTarget: TonalColorVector
+    let midtoneColorVectorTarget: TonalColorVector
+    let highlightColorVectorTarget: TonalColorVector
 
     init(
         tonalStructure: AestheticTonalStructure,
