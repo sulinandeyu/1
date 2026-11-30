@@ -359,13 +359,20 @@ struct AestheticRegionalTargetIntent: Equatable, Sendable {
     let neutralHighlightProtectionTarget: Float
     let warmCoolSeparationTarget: Float
     let softHighlightTarget: Float
+    /// PT-AUTOCOLOR-002.  Creative colour hypotheses carry measured colour
+    /// directions, not only magnitudes.  The vectors are derived from this
+    /// image's competing hue ranges and neutral evidence so unrelated photos do
+    /// not all receive the former fixed blue-shadow / orange-highlight vectors.
+    let shadowColorVectorTarget: TonalColorVector = .neutral
+    let midtoneColorVectorTarget: TonalColorVector = .neutral
+    let highlightColorVectorTarget: TonalColorVector = .neutral
 
     var traceSummary: String {
         func value(_ number: Float?) -> String {
             number.map { String(format: "%.3f", $0) } ?? "n/a"
         }
         return String(
-            format: "structure=%@ ground=%@ vegetation=%@ sky=%@ architecture=%@ groundVegetationDelta=%@ selectiveColor=%.3f midtoneDepth=%.3f environmentCool=%.3f warmAccent=%.3f ambientDesaturation=%.3f tonalColor={shadowCool:%.3f,midtoneCool:%.3f,highlightWarm:%.3f,neutralProtect:%.3f,warmCool:%.3f,softHighlight:%.3f}",
+            format: "structure=%@ ground=%@ vegetation=%@ sky=%@ architecture=%@ groundVegetationDelta=%@ selectiveColor=%.3f midtoneDepth=%.3f environmentCool=%.3f warmAccent=%.3f ambientDesaturation=%.3f tonalColor={shadowCool:%.3f,midtoneCool:%.3f,highlightWarm:%.3f,neutralProtect:%.3f,warmCool:%.3f,softHighlight:%.3f,vectors:S[%+.3f,%+.3f,%+.3f;%.3f] M[%+.3f,%+.3f,%+.3f;%.3f] H[%+.3f,%+.3f,%+.3f;%.3f]}",
             tonalStructure.rawValue,
             value(groundLuminanceTarget),
             value(vegetationLuminanceTarget),
@@ -382,7 +389,19 @@ struct AestheticRegionalTargetIntent: Equatable, Sendable {
             highlightWarmTarget,
             neutralHighlightProtectionTarget,
             warmCoolSeparationTarget,
-            softHighlightTarget
+            softHighlightTarget,
+            shadowColorVectorTarget.red,
+            shadowColorVectorTarget.green,
+            shadowColorVectorTarget.blue,
+            shadowColorVectorTarget.amount,
+            midtoneColorVectorTarget.red,
+            midtoneColorVectorTarget.green,
+            midtoneColorVectorTarget.blue,
+            midtoneColorVectorTarget.amount,
+            highlightColorVectorTarget.red,
+            highlightColorVectorTarget.green,
+            highlightColorVectorTarget.blue,
+            highlightColorVectorTarget.amount
         )
     }
 }
@@ -607,11 +626,22 @@ struct PhotographyTargetProfile: Equatable, Sendable {
         }()
 
         let recoverableHighlights = max(0, source.highlightRatio - source.whiteRatio)
-        let contrastOpportunity = max(0, 0.60 - source.contrastRange)
+        // PT-AUTOCOLOR-002: an already wide P90-P10 range can still have flat
+        // or poorly placed midtones.  Treat range deficit, spatial organization
+        // and recoverable shoulder evidence as independent opportunities instead
+        // of declaring creative contrast complete at 0.60.
+        let tonalOrganizationOpportunity = max(
+            max(0, 0.60 - source.contrastRange),
+            (
+                source.spatialLuminanceVariance * 1.8
+                    + recoverableHighlights * 0.55
+                    + abs(source.luminancePercentiles.p50 - 0.48) * 0.42
+            ).clamped(to: 0...0.42)
+        )
         let midtoneDepth = (
             0.018
                 + max(0, source.averageLuminance - 0.43) * 0.10
-                + contrastOpportunity * 0.10
+                + tonalOrganizationOpportunity * 0.10
                 + hierarchyEvidence * 0.025
         ).clamped(to: 0.018...0.085) * noiseHeadroom
         let tonalStructure: AestheticTonalStructure
@@ -646,14 +676,52 @@ struct PhotographyTargetProfile: Equatable, Sendable {
             ($0.isReliable ? 0.64 + $0.confidence * 0.28 : 0.58)
                 .clamped(to: 0.58...0.94)
         } ?? 0.62
+        let hue = source.hueDistribution
+        let warmCoverage = hue.red * 0.35 + hue.orange + hue.yellow
+        let coolCoverage = hue.cyan + hue.blue + hue.purple * 0.35
+        let measuredWarmCoolBalance = (warmCoverage - coolCoverage)
+            .clamped(to: -0.55...0.55)
+        let measuredGreenBalance = (hue.green - hue.magenta - hue.purple * 0.35)
+            .clamped(to: -0.45...0.45)
+        let measuredColorDirectionStrength = (
+            abs(measuredWarmCoolBalance) * 1.10
+                + abs(measuredGreenBalance) * 0.50
+                + hue.chromaticCoverage * 0.22
+        ).clamped(to: 0...1) * portraitColorScale
+        let measuredShadowVector = TonalColorVector(
+            red: (-measuredWarmCoolBalance * 0.075 + measuredGreenBalance * 0.012)
+                .clamped(to: -0.065...0.065),
+            green: (-measuredGreenBalance * 0.045).clamped(to: -0.045...0.045),
+            blue: (measuredWarmCoolBalance * 0.075 + measuredGreenBalance * 0.010)
+                .clamped(to: -0.065...0.065),
+            amount: measuredColorDirectionStrength * 0.62
+        ).clamped()
+        let measuredMidtoneVector = TonalColorVector(
+            red: measuredShadowVector.red * 0.62,
+            green: measuredShadowVector.green * 0.62,
+            blue: measuredShadowVector.blue * 0.62,
+            amount: measuredColorDirectionStrength * 0.40
+        ).clamped()
+        let measuredHighlightVector = TonalColorVector(
+            red: (measuredWarmCoolBalance * 0.050 - measuredGreenBalance * 0.006)
+                .clamped(to: -0.045...0.045),
+            green: (measuredGreenBalance * 0.018).clamped(to: -0.025...0.025),
+            blue: (-measuredWarmCoolBalance * 0.050 - measuredGreenBalance * 0.004)
+                .clamped(to: -0.045...0.045),
+            amount: measuredColorDirectionStrength * 0.20
+        ).clamped()
 
         let groundTarget = ground.map { statistics in
             let dominance = max(0, statistics.averageLuminance - (vegetation?.averageLuminance ?? source.averageLuminance))
             let lowChroma = ((0.28 - statistics.averageSaturation) / 0.28).clamped(to: 0...1)
+            let safeFloor = max(
+                0.11,
+                source.luminancePercentiles.p05 + source.noiseEstimate * 0.12
+            ).clamped(to: 0.11...0.25)
             return (
                 statistics.averageLuminance
                     - (0.032 + dominance * 0.48 + hierarchyEvidence * 0.052) * lowChroma
-            ).clamped(to: 0.21...0.68)
+            ).clamped(to: safeFloor...0.68)
         }
         let vegetationTarget = vegetation.map { statistics in
             let darkDeficit = max(0, source.averageLuminance - statistics.averageLuminance)
@@ -690,14 +758,17 @@ struct PhotographyTargetProfile: Equatable, Sendable {
             neutralHighlightProtectionTarget: neutralProtection,
             warmCoolSeparationTarget: warmCoolSeparation,
             softHighlightTarget: (0.30 + recoverableHighlights * 1.8)
-                .clamped(to: 0.30...0.74)
+                .clamped(to: 0.30...0.74),
+            shadowColorVectorTarget: measuredShadowVector,
+            midtoneColorVectorTarget: measuredMidtoneVector,
+            highlightColorVectorTarget: measuredHighlightVector
         )
         let targetLuminance = (
             continuity.resolvedTarget.luminance - midtoneDepth * 0.34
         ).clamped(to: 0.23...0.70)
         let targetContrast = (
             source.contrastRange
-                + contrastOpportunity * 0.20 * noiseHeadroom
+                + tonalOrganizationOpportunity * 0.20 * noiseHeadroom
                 - max(0, source.contrastRange - 0.72) * 0.18
         ).clamped(to: 0.42...0.78)
         let base = continuity.resolvedTarget
@@ -731,7 +802,7 @@ struct PhotographyTargetProfile: Equatable, Sendable {
             localContrastTarget: (
                 source.contrastRange
                     + 0.018
-                    + contrastOpportunity * 0.18 * noiseHeadroom
+                    + tonalOrganizationOpportunity * 0.18 * noiseHeadroom
                     + reliableCoverage * 0.012
             ).clamped(to: source.contrastRange...(source.contrastRange + 0.07)),
             regionalColorSeparationTarget: max(warmAccentStrength, warmCoolSeparation),
@@ -744,6 +815,337 @@ struct PhotographyTargetProfile: Equatable, Sendable {
             ],
             preservedProperties: continuity.preservedProperties
         )
+    }
+
+    /// PT-AUTOCOLOR-002: production explores three independently solved target
+    /// relationships.  These are not user-visible looks and they are not scene
+    /// presets.  Every value is recomputed from the current photo's percentiles,
+    /// hue coverage, neutral evidence, noise/detail headroom and reliable masks.
+    /// The pipeline must render and re-measure every returned profile before a
+    /// technical candidate can be selected.
+    static func measuredProductionCandidates(
+        analysis source: PhotoAnalysis,
+        problems: PhotoProblemReport
+    ) -> [PhotographyTargetProfile] {
+        let base = measuredProduction(analysis: source, problems: problems)
+        guard let baseIntent = base.regionalIntent else { return [base] }
+
+        let percentile = source.luminancePercentiles
+        let noiseHeadroom = (1 - source.noiseEstimate * 2.7).clamped(to: 0.24...1)
+        let detailHeadroom = (source.detailScore / 0.24).clamped(to: 0.30...1)
+        let shadowHeadroom = ((percentile.p10 - 0.025) / 0.19).clamped(to: 0...1)
+        let highlightHeadroom = ((0.985 - percentile.p90) / 0.30).clamped(to: 0...1)
+        let midtoneSpan = max(0, percentile.p90 - percentile.p10)
+        let midtonePlacement = percentile.p50
+        let spatialEvidence = (
+            source.spatialLuminanceVariance * 3.2
+                + max(0, midtoneSpan - 0.34) * 0.70
+        ).clamped(to: 0...1)
+
+        let hue = source.hueDistribution
+        let warmCoverage = hue.red * 0.35 + hue.orange + hue.yellow
+        let coolCoverage = hue.cyan + hue.blue + hue.purple * 0.35
+        let greenMagentaBalance = (hue.green - hue.magenta - hue.purple * 0.35)
+            .clamped(to: -0.45...0.45)
+        let warmCoolBalance = (warmCoverage - coolCoverage).clamped(to: -0.55...0.55)
+        let chromaticEvidence = hue.chromaticCoverage.clamped(to: 0...0.85)
+        let neutralEvidence = source.neutralColorStatistics.map {
+            ($0.isReliable ? $0.confidence : $0.confidence * 0.35).clamped(to: 0...1)
+        } ?? ((0.24 - source.averageSaturation) / 0.24).clamped(to: 0...0.48)
+        let portraitScale: Float = source.containsPersonEvidence ? 0.16 : 1
+        let colorDirectionEvidence = (
+            abs(warmCoolBalance) * 1.15
+                + abs(greenMagentaBalance) * 0.55
+                + chromaticEvidence * 0.30
+                + neutralEvidence * 0.18
+        ).clamped(to: 0...1) * portraitScale
+
+        // The environment direction is the measured counter-balance to the
+        // source palette, not a universal teal shadow.  A warm-dominant source
+        // gets a cooler opposing direction; a cool-dominant source gets the
+        // inverse.  Green/magenta imbalance contributes independently.
+        let shadowDirection = TonalColorVector(
+            red: (-warmCoolBalance * 0.075 + greenMagentaBalance * 0.012)
+                .clamped(to: -0.065...0.065),
+            green: (-greenMagentaBalance * 0.045).clamped(to: -0.045...0.045),
+            blue: (warmCoolBalance * 0.075 + greenMagentaBalance * 0.010)
+                .clamped(to: -0.065...0.065),
+            amount: colorDirectionEvidence
+        ).clamped()
+        let midtoneDirection = TonalColorVector(
+            red: shadowDirection.red * 0.62,
+            green: shadowDirection.green * 0.62,
+            blue: shadowDirection.blue * 0.62,
+            amount: colorDirectionEvidence * 0.68
+        ).clamped()
+        let highlightDirection = TonalColorVector(
+            red: (warmCoolBalance * 0.050 - greenMagentaBalance * 0.006)
+                .clamped(to: -0.045...0.045),
+            green: (greenMagentaBalance * 0.018).clamped(to: -0.025...0.025),
+            blue: (-warmCoolBalance * 0.050 - greenMagentaBalance * 0.004)
+                .clamped(to: -0.045...0.045),
+            amount: (colorDirectionEvidence * 0.52 * highlightHeadroom).clamped(to: 0...0.52)
+        ).clamped()
+
+        func intent(
+            structure: AestheticTonalStructure,
+            ground: Float?,
+            vegetation: Float?,
+            sky: Float?,
+            architecture: Float?,
+            midtoneDepth: Float,
+            selectiveColor: Float,
+            colorScale: Float,
+            softHighlight: Float
+        ) -> AestheticRegionalTargetIntent {
+            let shadow = TonalColorVector(
+                red: shadowDirection.red,
+                green: shadowDirection.green,
+                blue: shadowDirection.blue,
+                amount: shadowDirection.amount * colorScale
+            ).clamped()
+            let midtone = TonalColorVector(
+                red: midtoneDirection.red,
+                green: midtoneDirection.green,
+                blue: midtoneDirection.blue,
+                amount: midtoneDirection.amount * colorScale
+            ).clamped()
+            let highlight = TonalColorVector(
+                red: highlightDirection.red,
+                green: highlightDirection.green,
+                blue: highlightDirection.blue,
+                amount: highlightDirection.amount * colorScale
+            ).clamped()
+            return AestheticRegionalTargetIntent(
+                tonalStructure: structure,
+                groundLuminanceTarget: ground,
+                vegetationLuminanceTarget: vegetation,
+                skyLuminanceTarget: sky,
+                architectureLuminanceTarget: architecture,
+                groundVegetationDeltaTarget: (ground != nil && vegetation != nil)
+                    ? ground! - vegetation! : nil,
+                selectiveColorStrength: selectiveColor,
+                midtoneDepth: midtoneDepth,
+                environmentCoolStrength: max(abs(warmCoolBalance), abs(greenMagentaBalance))
+                    * colorScale * portraitScale,
+                warmAccentStrength: max(0, warmCoolBalance) * colorScale * portraitScale,
+                ambientDesaturationStrength: (
+                    max(0, chromaticEvidence - 0.42) * 0.18 * colorScale * portraitScale
+                ).clamped(to: 0...0.16),
+                shadowCoolTarget: shadow.amount,
+                midtoneCoolTarget: midtone.amount,
+                highlightWarmTarget: highlight.amount * 0.12,
+                neutralHighlightProtectionTarget: baseIntent.neutralHighlightProtectionTarget,
+                warmCoolSeparationTarget: colorDirectionEvidence * colorScale,
+                softHighlightTarget: softHighlight,
+                shadowColorVectorTarget: shadow,
+                midtoneColorVectorTarget: midtone,
+                highlightColorVectorTarget: highlight
+            )
+        }
+
+        func profile(
+            identifier: String,
+            target: AdaptivePhotographyTarget,
+            intent: AestheticRegionalTargetIntent,
+            localContrast: Float,
+            colorSeparation: Float,
+            rationale: String
+        ) -> PhotographyTargetProfile {
+            PhotographyTargetProfile(
+                hypothesisIdentifier: identifier,
+                baselineTarget: base.baselineTarget,
+                resolvedTarget: target,
+                referenceMatch: .unavailable("正式 B 候选只读取当前照片测量；不读取 T、文件名、哈希或场景预设。"),
+                referenceInfluence: 0,
+                localContrastTarget: localContrast,
+                regionalColorSeparationTarget: colorSeparation,
+                subjectBackgroundDeltaTarget: base.subjectBackgroundDeltaTarget,
+                regionalIntent: intent,
+                rationale: base.rationale + [rationale, "PT-AUTOCOLOR-002：该目标必须真实渲染并复测；工程代理不是审美结论。"],
+                preservedProperties: base.preservedProperties
+            )
+        }
+
+        // Candidate 1: organize black, midtone and shoulder placement. Existing
+        // source contrast does not cancel the opportunity; endpoint/noise/detail
+        // headroom controls how far the midtones may move.
+        let tonalDepth = (
+            0.045
+                + max(0, midtonePlacement - 0.40) * 0.16
+                + spatialEvidence * 0.055
+                + shadowHeadroom * 0.035
+        ) * noiseHeadroom * detailHeadroom
+        let tonalLuminance = (
+            base.resolvedTarget.luminance - tonalDepth * 0.48
+        ).clamped(to: 0.20...0.70)
+        let tonalIntent = intent(
+            structure: .restrainedDepth,
+            ground: baseIntent.groundLuminanceTarget,
+            vegetation: baseIntent.vegetationLuminanceTarget,
+            sky: baseIntent.skyLuminanceTarget,
+            architecture: baseIntent.architectureLuminanceTarget,
+            midtoneDepth: tonalDepth.clamped(to: 0.035...0.16),
+            selectiveColor: baseIntent.selectiveColorStrength * 0.38,
+            colorScale: 0.36,
+            softHighlight: (
+                0.38 + (1 - highlightHeadroom) * 0.30 + source.highlightRatio * 0.45
+            ).clamped(to: 0.36...0.82)
+        )
+        let tonalTarget = AdaptivePhotographyTarget(
+            luminance: tonalLuminance,
+            luminanceMinimum: (tonalLuminance - 0.070).clamped(to: 0.16...0.64),
+            luminanceMaximum: (tonalLuminance + 0.060).clamped(to: 0.30...0.76),
+            contrast: (
+                source.contrastRange
+                    + max(0, 0.74 - midtoneSpan) * 0.16 * noiseHeadroom
+                    - max(0, source.contrastRange - 0.78) * 0.10
+            ).clamped(to: 0.42...0.84),
+            shadowRatio: (source.shadowRatio + tonalDepth * 0.18)
+                .clamped(to: source.blackRatio...0.68),
+            highlightRatio: max(
+                source.whiteRatio,
+                source.highlightRatio - tonalDepth * 0.10
+            ),
+            saturation: base.resolvedTarget.saturation,
+            atmosphereProtection: base.resolvedTarget.atmosphereProtection,
+            rationale: "影调结构候选：由 P10/P50/P90、端点、噪声与细节余量重组黑位、中间调及高光肩部。"
+        )
+
+        // Candidate 2: organize measured colour density and opposing tonal
+        // directions. It deliberately keeps global luminance near the measured
+        // baseline so its effect cannot be reduced to a darker copy of candidate 1.
+        let colorIntent = intent(
+            structure: .continuity,
+            ground: baseIntent.groundLuminanceTarget,
+            vegetation: baseIntent.vegetationLuminanceTarget,
+            sky: baseIntent.skyLuminanceTarget,
+            architecture: baseIntent.architectureLuminanceTarget,
+            midtoneDepth: max(0.026, baseIntent.midtoneDepth * 0.62),
+            selectiveColor: max(baseIntent.selectiveColorStrength, colorDirectionEvidence * 0.28),
+            colorScale: 1,
+            softHighlight: (0.32 + source.highlightRatio * 0.85).clamped(to: 0.32...0.68)
+        )
+        let colorTarget = AdaptivePhotographyTarget(
+            luminance: base.resolvedTarget.luminance,
+            luminanceMinimum: base.resolvedTarget.luminanceMinimum,
+            luminanceMaximum: base.resolvedTarget.luminanceMaximum,
+            contrast: base.resolvedTarget.contrast,
+            shadowRatio: base.resolvedTarget.shadowRatio,
+            highlightRatio: base.resolvedTarget.highlightRatio,
+            saturation: (
+                source.averageSaturation
+                    - max(0, chromaticEvidence - 0.52) * 0.045
+                    + max(0, 0.24 - source.averageSaturation) * 0.10
+            ).clamped(to: 0.08...0.48),
+            atmosphereProtection: base.resolvedTarget.atmosphereProtection,
+            rationale: "颜色关系候选：由八色域覆盖、低色度中性证据与当前综合色偏生成逐图分级方向；不使用固定冷阴影暖高光向量。"
+        )
+
+        // Candidate 3: build spatial hierarchy only where reliable masks exist.
+        // Without them, the candidate remains a declared luminance/range/spatial
+        // hypothesis and does not pretend that a semantic object was identified.
+        let safeRegionalFloor = max(
+            0.11,
+            percentile.p05 + source.noiseEstimate * 0.12
+        ).clamped(to: 0.11...0.25)
+        let ground = source.groundMask?.qualityAssessment.isUsable == true
+            ? source.groundStatistics : nil
+        let vegetation = source.vegetationMask?.qualityAssessment.isUsable == true
+            ? source.vegetationStatistics : nil
+        let hierarchyDemand = (
+            0.045 + spatialEvidence * 0.085 + shadowHeadroom * 0.055
+        ) * noiseHeadroom * detailHeadroom
+        let hasSemanticHierarchy = ground != nil || vegetation != nil
+        // When no object mask is trustworthy, "spatial hierarchy" is executed
+        // as an explicitly recorded luminance-range treatment.  A source with
+        // many recoverable shadows gets an open-shadow / held-highlight target
+        // instead of a second, slightly darker copy of the tonal candidate.
+        // These ratios are measured from the current pixels and never imply an
+        // object identity.
+        let recoverableShadowCoverage = max(0, source.shadowRatio - source.blackRatio)
+        let recoverableHighlightCoverage = max(0, source.highlightRatio - source.whiteRatio)
+        let rangeOpeningDemand = (
+            max(0, recoverableShadowCoverage - 0.055) * 0.58 * noiseHeadroom
+        ).clamped(to: 0...0.12)
+        let rangeHighlightDemand = (
+            max(0, recoverableHighlightCoverage - 0.035) * 0.42
+        ).clamped(to: 0...0.10)
+        let spatialGround = ground.map {
+            ($0.averageLuminance - hierarchyDemand).clamped(to: safeRegionalFloor...0.68)
+        }
+        let spatialVegetation = vegetation.map {
+            let colorLift = max(0, $0.averageSaturation - (ground?.averageSaturation ?? source.averageSaturation))
+            return ($0.averageLuminance + colorLift * 0.055)
+                .clamped(to: safeRegionalFloor...0.70)
+        }
+        let spatialIntent = intent(
+            structure: .spatialHierarchy,
+            ground: spatialGround,
+            vegetation: spatialVegetation,
+            sky: baseIntent.skyLuminanceTarget,
+            architecture: baseIntent.architectureLuminanceTarget,
+            midtoneDepth: hasSemanticHierarchy
+                ? hierarchyDemand.clamped(to: 0.040...0.17)
+                : max(0.018, hierarchyDemand * 0.28),
+            selectiveColor: max(baseIntent.selectiveColorStrength, colorDirectionEvidence * 0.16),
+            colorScale: 0.64,
+            softHighlight: (0.40 + source.highlightRatio * 0.90).clamped(to: 0.40...0.76)
+        )
+        let spatialLuminance = (
+            hasSemanticHierarchy
+                ? base.resolvedTarget.luminance - hierarchyDemand * 0.24
+                : base.resolvedTarget.luminance + rangeOpeningDemand * 0.18
+        ).clamped(to: 0.19...0.70)
+        let spatialTarget = AdaptivePhotographyTarget(
+            luminance: spatialLuminance,
+            luminanceMinimum: (spatialLuminance - 0.065).clamped(to: 0.15...0.64),
+            luminanceMaximum: (spatialLuminance + 0.065).clamped(to: 0.30...0.76),
+            contrast: (
+                source.contrastRange + max(0, 0.70 - midtoneSpan) * 0.12 * noiseHeadroom
+            ).clamped(to: 0.42...0.84),
+            shadowRatio: hasSemanticHierarchy
+                ? base.resolvedTarget.shadowRatio
+                : max(source.blackRatio, source.shadowRatio - rangeOpeningDemand),
+            highlightRatio: hasSemanticHierarchy
+                ? base.resolvedTarget.highlightRatio
+                : max(source.whiteRatio, source.highlightRatio - rangeHighlightDemand),
+            saturation: base.resolvedTarget.saturation,
+            atmosphereProtection: base.resolvedTarget.atmosphereProtection,
+            rationale: spatialGround == nil
+                ? "空间层次候选：没有可靠对象蒙版，仅使用真实亮度范围与空间梯度，不声称识别道路或主体。"
+                : "空间层次候选：可靠区域目标由当前蒙版内亮度、色度、噪声与安全端点求得。"
+        )
+
+        return [
+            profile(
+                identifier: "B-production-tonal-architecture",
+                target: tonalTarget,
+                intent: tonalIntent,
+                localContrast: (source.contrastRange + 0.045 + spatialEvidence * 0.055 * noiseHeadroom)
+                    .clamped(to: source.contrastRange...(source.contrastRange + 0.12)),
+                colorSeparation: colorDirectionEvidence * 0.18,
+                rationale: "候选目标=影调结构；不因原图技术曝光正常或已有反差而取消摄影曲线。"
+            ),
+            profile(
+                identifier: "B-production-color-relationship",
+                target: colorTarget,
+                intent: colorIntent,
+                localContrast: (source.contrastRange + 0.020 * noiseHeadroom)
+                    .clamped(to: source.contrastRange...(source.contrastRange + 0.06)),
+                colorSeparation: colorDirectionEvidence,
+                rationale: "候选目标=色彩主次；分级向量和 HSL 由本图八色域关系连续求得。"
+            ),
+            profile(
+                identifier: "B-production-spatial-hierarchy",
+                target: spatialTarget,
+                intent: spatialIntent,
+                localContrast: (source.contrastRange + 0.035 + spatialEvidence * 0.065 * noiseHeadroom)
+                    .clamped(to: source.contrastRange...(source.contrastRange + 0.13)),
+                colorSeparation: colorDirectionEvidence * 0.58,
+                rationale: "候选目标=空间层次；可靠语义区域优先，缺少时只执行如实标记的范围/空间操作。"
+            )
+        ]
     }
 
     /// Rollback baseline for non-internal builds while the photographic master

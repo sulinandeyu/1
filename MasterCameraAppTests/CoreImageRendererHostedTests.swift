@@ -262,7 +262,63 @@ final class CoreImageRendererHostedTests: XCTestCase {
             current.processingDiagnostics?.candidateEvaluations.contains { $0.status == .skipped } ?? true,
             "The photographic master must evaluate every substantive low-resolution candidate."
         )
+        XCTAssertEqual(
+            Set(current.processingDiagnostics?.candidateEvaluations.map(\.planID) ?? []),
+            Set([
+                "B-production-tonal-architecture",
+                "B-production-color-relationship",
+                "B-production-spatial-hierarchy"
+            ]),
+            "Formal B must render three independently solved target hypotheses, not three perturbations of one recipe."
+        )
         XCTAssertNotEqual(current.decision?.recipe.toneCurveAmount, 0)
+    }
+
+    func testProductionTargetHypothesesCreateDistinctCoreImagePixels() throws {
+        let source = try productionJPEG(width: 192, height: 136, variant: .warmAccent)
+        let analysis = productionRegionalAnalysis()
+        let detector = PhotoProblemDetector()
+        let report = detector.detect(in: analysis)
+        let diagnosis = detector.structuredDiagnosis(in: analysis, report: report)
+        let renderer = CoreImageRenderer()
+        let candidates = PhotographyTargetProfile.measuredProductionCandidates(
+            analysis: analysis,
+            problems: report
+        ).map { profile -> (String, Data) in
+            let decision = PhotographyDirector().direct(
+                analysis: analysis,
+                problems: report,
+                targetProfile: profile,
+                structuredDiagnosis: diagnosis,
+                enableMeasuredAestheticPlanning: true
+            )
+            let data = try! renderer.renderEvaluationPreview(
+                from: source,
+                recipe: decision.recipe,
+                analysis: analysis,
+                adaptiveRegionalTonePlan: decision.adaptiveRegionalTonePlan
+            )
+            return (profile.hypothesisIdentifier, data)
+        }
+        XCTAssertEqual(candidates.count, 3)
+        let diagnostics = ImageProcessingDiagnosticsService()
+        var distinctPairs = 0
+        for first in candidates.indices {
+            for second in candidates.indices where second > first {
+                let difference = try diagnostics.compareRenderedImages(
+                    firstData: candidates[first].1,
+                    secondData: candidates[second].1
+                )
+                if difference.normalizedMeanAbsoluteRGBDifference >= 0.010 {
+                    distinctPairs += 1
+                }
+            }
+        }
+        XCTAssertGreaterThanOrEqual(
+            distinctPairs,
+            2,
+            "At least two target pairs must create materially different Apple-rendered pixels."
+        )
     }
 
     func testIntentionalGroundToneRequiresExecutedReceiptAndKeepsProtectedWhiteSubject() throws {

@@ -102,6 +102,22 @@ final class ImageProcessingDiagnosticsService {
     private let comparisonLongEdge = 192
     private let differencePreviewLongEdge: CGFloat = 1_600
 
+    /// Pairwise rendered-candidate comparison for PT-AUTOCOLOR-002. Both inputs
+    /// are decoded through the same Core Image/sRGB path used by diagnostics;
+    /// parameter distance is never substituted for pixel evidence.
+    func compareRenderedImages(
+        firstData: Data,
+        secondData: Data
+    ) throws -> PixelDifferenceMetrics {
+        guard
+            let first = CIImage(data: firstData, options: [.applyOrientationProperty: true]),
+            let second = CIImage(data: secondData, options: [.applyOrientationProperty: true])
+        else {
+            throw ImageDiagnosticsError.invalidImageData
+        }
+        return try comparePixels(original: first, edited: second)
+    }
+
     func inspect(
         originalData: Data,
         editedData: Data,

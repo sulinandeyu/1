@@ -3717,6 +3717,238 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertNotEqual(mixedDecision.recipe.traceSummary, overcastDecision.recipe.traceSummary)
     }
 
+    func testProductionTargetExplorationBuildsThreeIndependentMeasuredMasters() throws {
+        let mask = NormalizedPhotoMask(
+            width: 2, height: 2, pixels: Data([255, 255, 0, 0])
+        )
+        let source = fixture(
+            luminance: 0.58,
+            contrast: 0.73,
+            saturation: 0.21,
+            labels: ["unknown"],
+            groundMask: mask,
+            vegetationMask: NormalizedPhotoMask(
+                width: 2, height: 2, pixels: Data([0, 0, 255, 255])
+            ),
+            groundStatistics: regionStatistics(
+                luminance: 0.61, contrast: 0.52, saturation: 0.08,
+                red: 0.54, green: 0.55, blue: 0.56
+            ),
+            vegetationStatistics: regionStatistics(
+                luminance: 0.44, contrast: 0.49, saturation: 0.26,
+                red: 0.55, green: 0.45, blue: 0.24,
+                yellowColorRatio: 0.48, greenColorRatio: 0.14
+            ),
+            noiseEstimate: 0.035,
+            spatialLuminanceVariance: 0.16,
+            luminancePercentiles: LuminancePercentileStatistics(
+                p01: 0.025, p05: 0.065, p10: 0.12, p50: 0.56,
+                p90: 0.85, p95: 0.91, p99: 0.97
+            ),
+            hueDistribution: HueDistributionStatistics(
+                red: 0.02, orange: 0.16, yellow: 0.24, green: 0.15,
+                cyan: 0.03, blue: 0.04, purple: 0.01, magenta: 0.01,
+                chromaticCoverage: 0.66
+            )
+        )
+        let report = detector.detect(in: source)
+        let profiles = PhotographyTargetProfile.measuredProductionCandidates(
+            analysis: source,
+            problems: report
+        )
+
+        XCTAssertEqual(profiles.count, 3)
+        XCTAssertEqual(Set(profiles.map(\.hypothesisIdentifier)).count, 3)
+        XCTAssertEqual(
+            Set(profiles.compactMap { $0.regionalIntent?.tonalStructure.rawValue }).count,
+            3
+        )
+        XCTAssertGreaterThan(
+            Set(profiles.map { $0.regionalIntent?.traceSummary ?? "none" }).count,
+            1
+        )
+        let decisions = profiles.map {
+            engine.makeDecision(
+                for: source,
+                problems: report,
+                targetProfile: $0,
+                structuredDiagnosis: detector.structuredDiagnosis(in: source, report: report),
+                enableMeasuredAestheticPlanning: true
+            )
+        }
+        XCTAssertEqual(Set(decisions.map { $0.recipe.traceSummary }).count, 3)
+        XCTAssertEqual(Set(decisions.map(\.targetProfileIdentifier)).count, 3)
+    }
+
+    func testHighSourceContrastStillReceivesCreativeTonalOrganizationOpportunity() throws {
+        let source = fixture(
+            luminance: 0.61,
+            contrast: 0.78,
+            saturation: 0.17,
+            labels: ["unknown"],
+            noiseEstimate: 0.025,
+            spatialLuminanceVariance: 0.18,
+            luminancePercentiles: LuminancePercentileStatistics(
+                p01: 0.02, p05: 0.055, p10: 0.10, p50: 0.60,
+                p90: 0.88, p95: 0.93, p99: 0.98
+            )
+        )
+        let profiles = PhotographyTargetProfile.measuredProductionCandidates(
+            analysis: source,
+            problems: detector.detect(in: source)
+        )
+        let tonal = try XCTUnwrap(profiles.first {
+            $0.hypothesisIdentifier == "B-production-tonal-architecture"
+        })
+        XCTAssertGreaterThan(tonal.regionalIntent?.midtoneDepth ?? 0, 0.045)
+        XCTAssertLessThan(tonal.resolvedTarget.luminance, source.averageLuminance)
+        XCTAssertGreaterThan(tonal.localContrastTarget, source.contrastRange)
+    }
+
+    func testSpatialFallbackUsesMeasuredLuminanceRangesWhenSemanticMasksAreUnavailable() throws {
+        let source = fixture(
+            luminance: 0.47,
+            contrast: 0.69,
+            saturation: 0.09,
+            labels: ["unknown"],
+            shadowRatio: 0.16,
+            highlightRatio: 0.064,
+            blackRatio: 0.022,
+            whiteRatio: 0.018,
+            noiseEstimate: 0.035,
+            spatialLuminanceVariance: 0.13,
+            luminancePercentiles: LuminancePercentileStatistics(
+                p01: 0.014, p05: 0.058, p10: 0.092, p50: 0.52,
+                p90: 0.782, p95: 0.84, p99: 0.999
+            )
+        )
+        let report = detector.detect(in: source)
+        let profiles = PhotographyTargetProfile.measuredProductionCandidates(
+            analysis: source,
+            problems: report
+        )
+        let tonal = try XCTUnwrap(profiles.first {
+            $0.hypothesisIdentifier == "B-production-tonal-architecture"
+        })
+        let spatial = try XCTUnwrap(profiles.first {
+            $0.hypothesisIdentifier == "B-production-spatial-hierarchy"
+        })
+
+        XCTAssertNil(spatial.regionalIntent?.groundLuminanceTarget)
+        XCTAssertNil(spatial.regionalIntent?.vegetationLuminanceTarget)
+        XCTAssertGreaterThan(tonal.resolvedTarget.shadowRatio, source.shadowRatio)
+        XCTAssertLessThan(spatial.resolvedTarget.shadowRatio, source.shadowRatio)
+        XCTAssertLessThan(spatial.resolvedTarget.highlightRatio, source.highlightRatio)
+
+        let diagnosis = detector.structuredDiagnosis(in: source, report: report)
+        let tonalDecision = engine.makeDecision(
+            for: source,
+            problems: report,
+            targetProfile: tonal,
+            structuredDiagnosis: diagnosis,
+            enableMeasuredAestheticPlanning: true
+        )
+        let spatialDecision = engine.makeDecision(
+            for: source,
+            problems: report,
+            targetProfile: spatial,
+            structuredDiagnosis: diagnosis,
+            enableMeasuredAestheticPlanning: true
+        )
+        XCTAssertGreaterThan(
+            spatialDecision.recipe.shadowZoneExposureEV,
+            tonalDecision.recipe.shadowZoneExposureEV
+        )
+        XCTAssertGreaterThan(
+            spatialDecision.recipe.lowerMidtoneLift,
+            tonalDecision.recipe.lowerMidtoneLift
+        )
+        XCTAssertTrue(
+            spatial.resolvedTarget.rationale.contains("空间")
+                || spatial.regionalIntent?.tonalStructure == .spatialHierarchy
+        )
+    }
+
+    func testSpatialMasterCanRequestDeepGroundBelowFormerPointTwoOneClampWhenSafe() throws {
+        let groundMask = NormalizedPhotoMask(
+            width: 2, height: 2, pixels: Data([255, 255, 0, 0])
+        )
+        let vegetationMask = NormalizedPhotoMask(
+            width: 2, height: 2, pixels: Data([0, 0, 255, 255])
+        )
+        let source = fixture(
+            luminance: 0.43,
+            contrast: 0.68,
+            saturation: 0.20,
+            labels: ["unknown"],
+            groundMask: groundMask,
+            vegetationMask: vegetationMask,
+            groundStatistics: regionStatistics(
+                luminance: 0.245, contrast: 0.47, saturation: 0.06,
+                red: 0.25, green: 0.25, blue: 0.26
+            ),
+            vegetationStatistics: regionStatistics(
+                luminance: 0.36, contrast: 0.50, saturation: 0.30,
+                red: 0.42, green: 0.35, blue: 0.18,
+                yellowColorRatio: 0.34, greenColorRatio: 0.20
+            ),
+            noiseEstimate: 0.015,
+            spatialLuminanceVariance: 0.22,
+            luminancePercentiles: LuminancePercentileStatistics(
+                p01: 0.02, p05: 0.045, p10: 0.10, p50: 0.42,
+                p90: 0.78, p95: 0.85, p99: 0.94
+            )
+        )
+        let profiles = PhotographyTargetProfile.measuredProductionCandidates(
+            analysis: source,
+            problems: detector.detect(in: source)
+        )
+        let spatial = try XCTUnwrap(profiles.first {
+            $0.hypothesisIdentifier == "B-production-spatial-hierarchy"
+        })
+        let groundTarget = try XCTUnwrap(spatial.regionalIntent?.groundLuminanceTarget)
+        XCTAssertLessThan(groundTarget, 0.21)
+        XCTAssertGreaterThanOrEqual(groundTarget, 0.11)
+    }
+
+    func testMeasuredColorDirectionsChangeWithActualHueDistribution() throws {
+        let warm = fixture(
+            luminance: 0.52, contrast: 0.60, saturation: 0.22,
+            labels: ["unknown"],
+            hueDistribution: HueDistributionStatistics(
+                red: 0.03, orange: 0.22, yellow: 0.24, green: 0.08,
+                cyan: 0.02, blue: 0.03, purple: 0.01, magenta: 0.01,
+                chromaticCoverage: 0.64
+            )
+        )
+        let cool = fixture(
+            luminance: 0.52, contrast: 0.60, saturation: 0.22,
+            labels: ["unknown"],
+            hueDistribution: HueDistributionStatistics(
+                red: 0.01, orange: 0.03, yellow: 0.04, green: 0.16,
+                cyan: 0.20, blue: 0.23, purple: 0.05, magenta: 0.01,
+                chromaticCoverage: 0.73
+            )
+        )
+        func colorIntent(_ source: PhotoAnalysis) throws -> AestheticRegionalTargetIntent {
+            let profiles = PhotographyTargetProfile.measuredProductionCandidates(
+                analysis: source,
+                problems: detector.detect(in: source)
+            )
+            return try XCTUnwrap(profiles.first {
+                $0.hypothesisIdentifier == "B-production-color-relationship"
+            }?.regionalIntent)
+        }
+        let warmIntent = try colorIntent(warm)
+        let coolIntent = try colorIntent(cool)
+        XCTAssertGreaterThan(warmIntent.shadowColorVectorTarget.blue, 0)
+        XCTAssertLessThan(coolIntent.shadowColorVectorTarget.blue, 0)
+        XCTAssertNotEqual(
+            warmIntent.shadowColorVectorTarget,
+            coolIntent.shadowColorVectorTarget
+        )
+    }
+
     func testClippedJPEGHighlightEvidenceIsCompressedNotClaimedRecoverable() {
         let source = fixture(
             luminance: 0.66,

@@ -57,26 +57,33 @@ final class PhotoProcessingPipeline {
         // 3–4. PT-PRODUCTION-001：正式 B 使用当前照片的结构化诊断、
         // 测量摄影目标和同一动态求解器。场景标签只提供边界信号，
         // 不再把“未知场景”直接降级成近中性配方。
-        let productionTarget: PhotographyTargetProfile
+        let productionTargets: [PhotographyTargetProfile]
         switch configuration.productionAutomaticEditMode {
         case .legacyMeasuredV1:
-            productionTarget = PhotographyTargetProfile.measuredProductionLegacy(
-                analysis: analysis,
-                problems: problemReport
-            )
+            productionTargets = [
+                PhotographyTargetProfile.measuredProductionLegacy(
+                    analysis: analysis,
+                    problems: problemReport
+                )
+            ]
         case .photographicMasterV2:
-            productionTarget = PhotographyTargetProfile.measuredProduction(
+            productionTargets = PhotographyTargetProfile.measuredProductionCandidates(
                 analysis: analysis,
                 problems: problemReport
             )
         }
-        let decision = photographyDirector.direct(
-            analysis: analysis,
-            problems: problemReport,
-            targetProfile: productionTarget,
-            structuredDiagnosis: structuredDiagnosis,
-            enableMeasuredAestheticPlanning: true
-        )
+        let productionDecisions = productionTargets.map { target in
+            photographyDirector.direct(
+                analysis: analysis,
+                problems: problemReport,
+                targetProfile: target,
+                structuredDiagnosis: structuredDiagnosis,
+                enableMeasuredAestheticPlanning: true
+            )
+        }
+        guard let decision = productionDecisions.first else {
+            throw PhotoProcessingError.candidateEvaluationFailed("没有生成可执行的摄影目标。")
+        }
         let decisionDuration = ProcessInfo.processInfo.systemUptime - decisionStart
         let treatmentTrace = decision.treatmentPlan.regionalTreatments
             .map { treatment in
@@ -90,19 +97,19 @@ final class PhotoProcessingPipeline {
             }
             .joined(separator: "；")
         AppLogger.imageEngine.info(
-            "摄影总监决策完成 \(Self.milliseconds(decisionDuration))ms：场景仅作分析=\(decision.sceneStrategy.rawValue)，逐图目标=\(decision.adaptiveTarget.summaryText, privacy: .public)，目标依据=\(decision.adaptiveTarget.rationale, privacy: .public)，区域计划=[\(treatmentTrace, privacy: .public)]，逐图参数=[\(parameterEvidenceTrace, privacy: .public)]，人物保护=\(decision.treatmentPlan.portraitProtection.isActive)，结构化问题=[\(structuredDiagnosis.traceSummary, privacy: .public)]，配方=\(decision.recipe.traceSummary, privacy: .public)"
+            "摄影总监决策完成 \(Self.milliseconds(decisionDuration))ms：候选目标=\(productionDecisions.map(\.targetProfileIdentifier).joined(separator: ","), privacy: .public)；首目标场景仅作分析=\(decision.sceneStrategy.rawValue)，逐图目标=\(decision.adaptiveTarget.summaryText, privacy: .public)，目标依据=\(decision.adaptiveTarget.rationale, privacy: .public)，区域计划=[\(treatmentTrace, privacy: .public)]，逐图参数=[\(parameterEvidenceTrace, privacy: .public)]，人物保护=\(decision.treatmentPlan.portraitProtection.isActive)，结构化问题=[\(structuredDiagnosis.traceSummary, privacy: .public)]，配方=\(decision.recipe.traceSummary, privacy: .public)"
         )
         // 5. 先在低分辨率预览上比较由同一摄影决策派生的候选。
         let candidateStart = ProcessInfo.processInfo.systemUptime
         let candidateResult = try evaluateCandidates(
             originalData: photo.originalImageData,
-            decision: decision,
+            decisions: productionDecisions,
             analysis: analysis,
             problems: problemReport,
             retainPreviews: photo.isDiagnosticImport
         )
         let candidateDuration = ProcessInfo.processInfo.systemUptime - candidateStart
-        let selectedDecision = decision.replacingRecipe(
+        let selectedDecision = candidateResult.decision.replacingRecipe(
             with: candidateResult.plan.recipe,
             analysis: analysis
         )
@@ -221,7 +228,7 @@ final class PhotoProcessingPipeline {
                 name: "问题诊断与摄影总监方案",
                 durationMilliseconds: Self.milliseconds(decisionDuration),
                 executed: true,
-                detail: "\(problemReport.problems.count) 个问题 · \(decision.sceneStrategy.rawValue)"
+                detail: "\(problemReport.problems.count) 个问题 · \(finalDecision.sceneStrategy.rawValue) · \(finalDecision.targetProfileIdentifier)"
             ),
             ProcessingStageRecord(
                 name: "低分辨率候选评估",
@@ -2216,35 +2223,52 @@ final class PhotoProcessingPipeline {
 
     private func evaluateCandidates(
         originalData: Data,
-        decision: PhotographyDecision,
+        decisions: [PhotographyDecision],
         analysis: PhotoAnalysis,
         problems: PhotoProblemReport,
         retainPreviews: Bool
     ) throws -> (
         plan: PhotographyEditPlan,
+        decision: PhotographyDecision,
         evaluations: [PhotographyCandidateEvaluation],
         previews: [ProcessingStagePreview],
         selectionReason: String
     ) {
-        let plans = candidatePlanner.makePlans(
-            decision: decision,
-            analysis: analysis,
-            problems: problems
-        )
+        let candidateBundles: [(plan: PhotographyEditPlan, decision: PhotographyDecision)]
+        if configuration.productionAutomaticEditMode == .photographicMasterV2 {
+            candidateBundles = decisions.map { decision in
+                (
+                    candidatePlanner.makeTargetExplorationPlan(decision: decision),
+                    decision
+                )
+            }
+        } else {
+            candidateBundles = decisions.flatMap { decision in
+                candidatePlanner.makePlans(
+                    decision: decision,
+                    analysis: analysis,
+                    problems: problems
+                ).map { ($0, decision) }
+            }
+        }
+        let plans = candidateBundles.map { $0.plan }
         let originalPreview = try renderer.renderEvaluationOriginal(from: originalData)
         let evaluationStart = ProcessInfo.processInfo.systemUptime
         let timeBudget: TimeInterval = 3.2
         let maySkipOptionalCandidates = configuration.productionAutomaticEditMode == .legacyMeasuredV1
         let targetScorer = AdaptiveTargetAttainmentScorer()
-        let sourceTargetAttainment = targetScorer.score(
-            target: decision.adaptiveTarget,
-            source: analysis,
-            edited: analysis
-        )
         var evaluations: [PhotographyCandidateEvaluation] = []
         var candidatePreviews: [ProcessingStagePreview] = []
+        var renderedCandidates: [(identifier: String, data: Data)] = []
 
-        for plan in plans {
+        for bundle in candidateBundles {
+            let plan = bundle.plan
+            let decision = bundle.decision
+            let sourceTargetAttainment = targetScorer.score(
+                target: decision.adaptiveTarget,
+                source: analysis,
+                edited: analysis
+            )
             let elapsed = ProcessInfo.processInfo.systemUptime - evaluationStart
             if maySkipOptionalCandidates,
                elapsed >= timeBudget,
@@ -2272,6 +2296,7 @@ final class PhotoProcessingPipeline {
                     analysis: analysis,
                     adaptiveRegionalTonePlan: decision.adaptiveRegionalTonePlan
                 )
+                renderedCandidates.append((plan.id, preview))
                 if retainPreviews {
                     candidatePreviews.append(ProcessingStagePreview(
                         name: "正式B逐图候选-\(plan.intent.rawValue)",
@@ -2405,9 +2430,43 @@ final class PhotoProcessingPipeline {
             "候选预算实测：mode=\(self.configuration.productionAutomaticEditMode.rawValue, privacy: .public) plans=\(plans.count) evaluated=\(evaluations.filter { $0.status != .skipped }.count) skipped=\(evaluations.filter { $0.status == .skipped }.count) elapsed=\(totalCandidateDuration)ms；photographicMaster 使用低分辨率预览评估全部摄影意图，完整分辨率仍只渲染优胜方案。"
         )
 
+        var explorationNote = ""
+        if configuration.productionAutomaticEditMode == .photographicMasterV2 {
+            var pairDifferences: [PhotographyCandidatePairDifference] = []
+            for firstIndex in renderedCandidates.indices {
+                for secondIndex in renderedCandidates.indices where secondIndex > firstIndex {
+                    let first = renderedCandidates[firstIndex]
+                    let second = renderedCandidates[secondIndex]
+                    if let difference = try? diagnosticsService.compareRenderedImages(
+                        firstData: first.data,
+                        secondData: second.data
+                    ) {
+                        pairDifferences.append(PhotographyCandidatePairDifference(
+                            firstIdentifier: first.identifier,
+                            secondIdentifier: second.identifier,
+                            rgbMeanAbsoluteDifference: difference.normalizedMeanAbsoluteRGBDifference,
+                            changedPixelRatio: difference.changedPixelRatio,
+                            maximumRegionalLuminanceDifference: 0,
+                            maximumRegionalColorDifference: 0
+                        ))
+                    }
+                }
+            }
+            let exploration = PhotographyTargetExplorationValidator().assess(
+                expectedIdentifiers: plans.map(\.id),
+                pairDifferences: pairDifferences,
+                minimumDistinctPairCount: min(2, pairDifferences.count),
+                requiredDistinctPairs: []
+            )
+            explorationNote = "；目标探索实渲染判定=\(exploration.status.rawValue)：\(exploration.reason) 配对=[\(pairDifferences.map(\.traceSummary).joined(separator: " | "))]"
+            AppLogger.imageEngine.info(
+                "PT-AUTOCOLOR-002 正式B目标探索：\(exploration.detailLine, privacy: .public)"
+            )
+        }
+
         guard
             let selected = PhotographyCandidateSelector().select(from: evaluations),
-            let selectedPlan = plans.first(where: { $0.id == selected.planID })
+            let selectedBundle = candidateBundles.first(where: { $0.plan.id == selected.planID })
         else {
             throw PhotoProcessingError.candidateEvaluationFailed("没有候选完成可用的预览评估。")
         }
@@ -2424,8 +2483,14 @@ final class PhotoProcessingPipeline {
             selected.subjectPriorityScore * 100,
             selected.harmonyScore * 100,
             selected.preservationScore * 100
+        ) + explorationNote
+        return (
+            selectedBundle.plan,
+            selectedBundle.decision,
+            selectedEvaluations,
+            candidatePreviews,
+            selectionReason
         )
-        return (selectedPlan, selectedEvaluations, candidatePreviews, selectionReason)
     }
 
     private func preservationScore(

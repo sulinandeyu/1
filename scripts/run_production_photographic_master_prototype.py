@@ -15,6 +15,7 @@ import json
 import math
 import shutil
 import sys
+from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
@@ -33,7 +34,7 @@ from PhotographyInverseSolver.cross_platform_oracle_contract import (
 
 SOURCE_ROOT = ROOT / "output" / "adobe_workflow_automation" / "20261127"
 MASK_ROOT = ROOT / "output" / "visual_photography_director_v1" / "01_scene_understanding"
-OUTPUT_ROOT = ROOT / "output" / "production_b_photographic_master_20261128"
+OUTPUT_ROOT = ROOT / "output" / "production_b_target_exploration_20261129"
 SCENES = {
     "autumn_street": {
         "source": SOURCE_ROOT / "autumn_street" / "A_source_exact_copy.jpg",
@@ -324,6 +325,217 @@ def make_new_contract(measurement: dict, regions: dict) -> tuple[dict, dict]:
     return p, evidence
 
 
+def make_target_exploration_contracts(
+    measurement: dict,
+    regions: dict,
+) -> tuple[dict, dict[str, dict], dict[str, dict]]:
+    """Build three independent A-only targets from the same measured pixels.
+
+    The original ``make_new_contract`` is retained as CURRENT B evidence.  Each
+    candidate below changes a different photographic relationship instead of
+    multiplying one look's strength.  This is a Windows contract projection,
+    not an Apple Core Image claim.
+    """
+    current, shared = make_new_contract(measurement, regions)
+    average = measurement["average_luminance"]
+    p01, p05, p10, p50, p90, p95, p99 = measurement["luminance_quantiles"]
+    spread = measurement["contrast_p90_p10"]
+    noise_proxy = clamp(measurement["black_ratio"] * 2.2 + measurement["shadow_ratio"] * 0.18, 0, 0.38)
+    noise_headroom = clamp(1 - noise_proxy * 1.8, 0.32, 1)
+    shadow_headroom = clamp((p10 - 0.025) / 0.19, 0, 1)
+    highlight_headroom = clamp((0.985 - p90) / 0.30, 0, 1)
+    spatial_evidence = clamp(abs(p50 - average) * 2.0 + max(0, spread - 0.34) * 0.75, 0, 1)
+
+    hue = measurement["hue_ratios"]
+    red, orange, yellow, green, cyan, blue, purple, magenta = hue
+    warm = red * 0.35 + orange + yellow
+    cool = cyan + blue + purple * 0.35
+    warm_cool = clamp(warm - cool, -0.55, 0.55)
+    green_magenta = clamp(green - magenta - purple * 0.35, -0.45, 0.45)
+    chromatic = clamp(sum(hue), 0, 0.85)
+    color_evidence = clamp(
+        abs(warm_cool) * 1.15 + abs(green_magenta) * 0.55 + chromatic * 0.30,
+        0,
+        1,
+    )
+    shadow_vector = np.array(
+        [
+            clamp(-warm_cool * 0.075 + green_magenta * 0.012, -0.065, 0.065),
+            clamp(-green_magenta * 0.045, -0.045, 0.045),
+            clamp(warm_cool * 0.075 + green_magenta * 0.010, -0.065, 0.065),
+        ],
+        np.float32,
+    )
+    highlight_vector = np.array(
+        [
+            clamp(warm_cool * 0.050 - green_magenta * 0.006, -0.045, 0.045),
+            clamp(green_magenta * 0.018, -0.025, 0.025),
+            clamp(-warm_cool * 0.050 - green_magenta * 0.004, -0.045, 0.045),
+        ],
+        np.float32,
+    )
+
+    tonal = deepcopy(current)
+    tonal_depth = clamp(
+        (0.045 + max(0, p50 - 0.40) * 0.16 + spatial_evidence * 0.055 + shadow_headroom * 0.035)
+        * noise_headroom,
+        0.035,
+        0.16,
+    )
+    tonal["exposure_ev"] = clamp(
+        math.log2(max(0.02, average - tonal_depth * 0.48) / max(0.02, average)),
+        -0.34,
+        0.10,
+    )
+    tonal["master_curve"] = [
+        0.0,
+        clamp(0.08 - tonal_depth * 0.17 + (1 - shadow_headroom) * 0.012, 0.055, 0.095),
+        clamp(0.22 - tonal_depth * 0.40 + (1 - shadow_headroom) * 0.020, 0.155, 0.235),
+        clamp(0.50 - tonal_depth * 0.28, 0.455, 0.505),
+        clamp(0.72 + tonal_depth * 0.26, 0.71, 0.765),
+        clamp(0.90 - (1 - highlight_headroom) * 0.060, 0.835, 0.90),
+        1.0,
+    ]
+    tonal["hsl"] = (np.asarray(current["hsl"], np.float32) * 0.32).tolist()
+    tonal["tonal_grade"] = (np.asarray(current["tonal_grade"], np.float32) * 0.28).tolist()
+    for adjustment in tonal["regional"]:
+        adjustment["saturation"] = 1 + (adjustment["saturation"] - 1) * 0.30
+
+    color = deepcopy(current)
+    color["exposure_ev"] *= 0.35
+    color["master_curve"] = (
+        ANCHORS + (np.asarray(current["master_curve"], np.float32) - ANCHORS) * 0.48
+    ).tolist()
+    color["tonal_grade"] = [
+        (shadow_vector * (0.55 + color_evidence * 0.45)).tolist(),
+        (shadow_vector * (0.24 + color_evidence * 0.25)).tolist(),
+        (highlight_vector * (0.30 + color_evidence * 0.35) * highlight_headroom).tolist(),
+    ]
+    color["rgb_curves"] = np.asarray(color["rgb_curves"], np.float32).tolist()
+    dynamic_curves = np.repeat(ANCHORS[None, :], 3, axis=0)
+    for channel in range(3):
+        dynamic_curves[channel, 1] += shadow_vector[channel] * color_evidence * 0.22
+        dynamic_curves[channel, 2] += shadow_vector[channel] * color_evidence * 0.13
+        dynamic_curves[channel, 3] += shadow_vector[channel] * color_evidence * 0.05
+        dynamic_curves[channel, 4] += highlight_vector[channel] * color_evidence * 0.09
+        dynamic_curves[channel, 5] += highlight_vector[channel] * color_evidence * 0.18
+    color["rgb_curves"] = np.clip(dynamic_curves, 0, 1).tolist()
+    color["rgb_intensity"] = clamp(0.26 + color_evidence * 0.34, 0.26, 0.60)
+    hsl = np.asarray(color["hsl"], np.float32)
+    for index, coverage in enumerate(hue):
+        accent = clamp((coverage - 0.018) / 0.15, 0, 1)
+        dominance = clamp((coverage - 0.28) / 0.38, 0, 1)
+        hsl[index, 1] += clamp(accent * color_evidence * 0.42 - dominance * color_evidence * 0.76, -0.12, 0.10)
+    color["hsl"] = np.clip(hsl, [-0.08, -0.35, -0.16], [0.08, 0.35, 0.16]).tolist()
+    for adjustment in color["regional"]:
+        adjustment["exposure_ev"] *= 0.35
+        adjustment["contrast"] = 1 + (adjustment["contrast"] - 1) * 0.35
+
+    spatial = deepcopy(current)
+    hierarchy_depth = clamp((0.045 + spatial_evidence * 0.085 + shadow_headroom * 0.055) * noise_headroom, 0.04, 0.17)
+    safe_floor = clamp(max(0.11, p05 + noise_proxy * 0.12), 0.11, 0.25)
+    ground = regions.get("ground")
+    vegetation = regions.get("vegetation")
+    has_semantic_hierarchy = bool(
+        (ground and ground["coverage"] >= 0.04)
+        or (vegetation and vegetation["coverage"] >= 0.04)
+    )
+    recoverable_shadow = max(0.0, measurement["shadow_ratio"] - measurement["black_ratio"])
+    recoverable_highlight = max(0.0, measurement["highlight_ratio"] - measurement["white_ratio"])
+    range_opening = clamp(max(0.0, recoverable_shadow - 0.055) * 0.58 * noise_headroom, 0.0, 0.12)
+    range_highlight = clamp(max(0.0, recoverable_highlight - 0.035) * 0.42, 0.0, 0.10)
+    spatial_target_average = (
+        average - hierarchy_depth * 0.24
+        if has_semantic_hierarchy
+        else average + range_opening * 0.18
+    )
+    spatial["exposure_ev"] = clamp(
+        math.log2(max(0.02, spatial_target_average) / max(0.02, average)),
+        -0.25,
+        0.10,
+    )
+    if has_semantic_hierarchy:
+        spatial["master_curve"] = (
+            ANCHORS + (np.asarray(current["master_curve"], np.float32) - ANCHORS) * 0.70
+        ).tolist()
+    else:
+        # Range/spatial fallback: open recoverable dark values while holding
+        # bright fixtures. This is a real luminance-range operation, not a
+        # fabricated semantic region.
+        spatial["master_curve"] = [
+            0.0,
+            clamp(0.08 + range_opening * 0.16, 0.08, 0.10),
+            clamp(0.22 + range_opening * 0.30, 0.22, 0.255),
+            clamp(0.50 + range_opening * 0.15, 0.50, 0.518),
+            clamp(0.72 - range_highlight * 0.10, 0.71, 0.72),
+            clamp(0.90 - range_highlight * 0.22, 0.878, 0.90),
+            1.0,
+        ]
+    spatial["hsl"] = (np.asarray(current["hsl"], np.float32) * 0.58).tolist()
+    spatial["tonal_grade"] = (np.asarray(current["tonal_grade"], np.float32) * 0.62).tolist()
+    rebuilt_regions = []
+    if ground and ground["coverage"] >= 0.04:
+        target_ground = clamp(ground["average_luminance"] - hierarchy_depth, safe_floor, 0.68)
+        ev = clamp(math.log2(max(0.02, target_ground) / max(0.02, ground["average_luminance"])), -0.85, 0.12)
+        rebuilt_regions.append({"region": "ground", "exposure_ev": ev, "contrast": 1.04 + spatial_evidence * 0.06, "saturation": 0.96})
+    if vegetation and vegetation["coverage"] >= 0.04:
+        color_lift = max(0, vegetation["average_saturation"] - (ground or {}).get("average_saturation", measurement["average_saturation"]))
+        target_vegetation = clamp(vegetation["average_luminance"] + color_lift * 0.055, safe_floor, 0.70)
+        ev = clamp(math.log2(max(0.02, target_vegetation) / max(0.02, vegetation["average_luminance"])), -0.16, 0.18)
+        rebuilt_regions.append({"region": "vegetation", "exposure_ev": ev, "contrast": 1.025 + spatial_evidence * 0.035, "saturation": 1.0 + shared["warm_presence"] * 0.045})
+    for adjustment in current["regional"]:
+        if adjustment["region"] not in {"ground", "vegetation"}:
+            rebuilt_regions.append(deepcopy(adjustment))
+    if not has_semantic_hierarchy:
+        if range_opening >= 0.012:
+            rebuilt_regions.append({
+                "region": "shadow",
+                "exposure_ev": clamp(range_opening * 1.15, 0.02, 0.14),
+                "contrast": 1.0 + range_opening * 0.20,
+                "saturation": 0.985,
+            })
+        if range_highlight >= 0.008 and not any(item["region"] == "highlight" for item in rebuilt_regions):
+            rebuilt_regions.append({
+                "region": "highlight",
+                "exposure_ev": -clamp(range_highlight * 0.9, 0.015, 0.09),
+                "contrast": 0.99,
+                "saturation": 0.99,
+            })
+    spatial["regional"] = rebuilt_regions
+
+    contracts = {
+        "tonal_architecture": tonal,
+        "color_relationship": color,
+        "spatial_hierarchy": spatial,
+    }
+    evidence = {
+        "tonal_architecture": {
+            "objective": "black/midtone/highlight architecture",
+            "tonal_depth": tonal_depth,
+            "shadow_headroom": shadow_headroom,
+            "highlight_headroom": highlight_headroom,
+        },
+        "color_relationship": {
+            "objective": "measured hue hierarchy and per-image tonal colour vectors",
+            "warm_cool_balance": warm_cool,
+            "green_magenta_balance": green_magenta,
+            "color_direction_evidence": color_evidence,
+            "shadow_vector": shadow_vector.tolist(),
+            "highlight_vector": highlight_vector.tolist(),
+        },
+        "spatial_hierarchy": {
+            "objective": "mask-backed hierarchy or declared range/spatial fallback",
+            "hierarchy_depth": hierarchy_depth,
+            "safe_regional_floor": safe_floor,
+            "range_opening_demand": range_opening,
+            "range_highlight_demand": range_highlight,
+            "semantic_regions_executed": [item["region"] for item in rebuilt_regions if item["region"] in {"ground", "vegetation"}],
+            "range_regions_executed": [item["region"] for item in rebuilt_regions if item["region"] in {"shadow", "highlight"}],
+        },
+    }
+    return current, contracts, evidence
+
+
 def render_tiled(encoded: np.ndarray, masks: dict[str, np.ndarray], params: dict, rows: int = 192) -> np.ndarray:
     output = np.empty_like(encoded, dtype=np.float32)
     for start in range(0, encoded.shape[0], rows):
@@ -405,14 +617,71 @@ def main() -> int:
         masks.update(semantic)
         regions = mask_statistics(source, masks)
         old_contract = make_old_contract(measurement)
-        new_contract, decision_evidence = make_new_contract(measurement, regions)
+        current_contract, candidate_contracts, decision_evidence = make_target_exploration_contracts(
+            measurement, regions
+        )
         old = render_tiled(source, masks, old_contract)
-        new = render_tiled(source, masks, new_contract)
+        current = render_tiled(source, masks, current_contract)
+        rendered_candidates = {
+            identifier: render_tiled(source, masks, contract)
+            for identifier, contract in candidate_contracts.items()
+        }
         old_path = scene_dir / "OLD_formal_b_contract_windows.jpg"
-        new_path = scene_dir / "NEW_photographic_master_windows.jpg"
+        current_path = scene_dir / "CURRENT_B_photographic_master_windows.jpg"
         save_jpeg(old_path, old)
-        save_jpeg(new_path, new)
-        contact_inputs = [("A original", a_path), ("OLD formal-B projection", old_path), ("NEW photographic master", new_path)]
+        save_jpeg(current_path, current)
+        candidate_paths = {}
+        for identifier, pixels in rendered_candidates.items():
+            path = scene_dir / f"CANDIDATE_{identifier}_windows.jpg"
+            save_jpeg(path, pixels)
+            candidate_paths[identifier] = path
+        contact_inputs = [
+            ("A original", a_path),
+            ("CURRENT B projection", current_path),
+            ("C1 tonal architecture", candidate_paths["tonal_architecture"]),
+            ("C2 color relationship", candidate_paths["color_relationship"]),
+            ("C3 spatial hierarchy", candidate_paths["spatial_hierarchy"]),
+        ]
+        candidate_metrics = {
+            identifier: metric_summary(source, pixels)
+            for identifier, pixels in rendered_candidates.items()
+        }
+        pairwise = {}
+        identifiers = list(rendered_candidates)
+        for first_index, first in enumerate(identifiers):
+            for second in identifiers[first_index + 1 :]:
+                key = f"{first}__{second}"
+                pairwise[key] = float(
+                    np.mean(np.abs(rendered_candidates[first] - rendered_candidates[second]))
+                )
+        distinct_pairs = sum(value >= 0.018 for value in pairwise.values())
+        exploration_status = (
+            "effective_pending_human_review"
+            if distinct_pairs >= 2
+            else "candidate_generation_failed_insufficient_exploration"
+        )
+        # A provisional engineering choice only. It favours objective-specific
+        # structure while rejecting endpoint damage; it is not an aesthetic score.
+        eligible = []
+        for identifier, metrics in candidate_metrics.items():
+            endpoint_damage = max(0, metrics["black_ratio_after"] - metrics["black_ratio_before"] - 0.025) + max(
+                0, metrics["white_ratio_after"] - metrics["white_ratio_before"] - 0.018
+            )
+            if identifier == "tonal_architecture":
+                objective_signal = abs(metrics["contrast_after"] - metrics["contrast_before"])
+            elif identifier == "color_relationship":
+                objective_signal = abs(metrics["saturation_after"] - metrics["saturation_before"])
+            else:
+                objective_signal = (
+                    0.03 if decision_evidence[identifier]["semantic_regions_executed"] else 0.0
+                )
+            eligible.append((objective_signal - endpoint_damage * 4, identifier, endpoint_damage))
+        eligible.sort(reverse=True)
+        selected_identifier = eligible[0][1]
+        selected = rendered_candidates[selected_identifier]
+        selected_path = scene_dir / "SELECTED_provisional_windows.jpg"
+        save_jpeg(selected_path, selected)
+        contact_inputs.append((f"SELECTED provisional: {selected_identifier}", selected_path))
         target_path = definition["target"]
         target_record = None
         if target_path is not None and target_path.exists():
@@ -420,26 +689,47 @@ def main() -> int:
             shutil.copyfile(target_path, copied_target)
             contact_inputs.append(("T post-hoc reference", copied_target))
             target = load_rgb(target_path)
-            if target.shape == new.shape:
+            if target.shape == selected.shape:
                 target_record = {
                     "sha256": sha256(target_path),
-                    "new_to_target_rgb_mae": float(np.mean(np.abs(new - target))),
+                    "selected_to_target_rgb_mae": float(np.mean(np.abs(selected - target))),
+                    "candidate_to_target_rgb_mae": {
+                        identifier: float(np.mean(np.abs(pixels - target)))
+                        for identifier, pixels in rendered_candidates.items()
+                    },
                     "old_to_target_rgb_mae": float(np.mean(np.abs(old - target))),
                 }
             else:
                 target_record = {"sha256": sha256(target_path), "comparison": "dimension_mismatch"}
-        comparison_path = scene_dir / "A_OLD_NEW_T_posthoc_comparison.jpg"
+        comparison_path = scene_dir / "A_CURRENT_CANDIDATES_SELECTED_T_posthoc_comparison.jpg"
         make_contact(contact_inputs, comparison_path)
-        overview_panels.extend([(f"{scene} A", a_path), (f"{scene} OLD", old_path), (f"{scene} NEW", new_path)])
+        overview_panels.extend([
+            (f"{scene} A", a_path),
+            (f"{scene} CURRENT", current_path),
+            (f"{scene} C1", candidate_paths["tonal_architecture"]),
+            (f"{scene} C2", candidate_paths["color_relationship"]),
+            (f"{scene} C3", candidate_paths["spatial_hierarchy"]),
+            (f"{scene} SELECTED", selected_path),
+        ])
         scene_report = {
             "source": {"path": str(source_path), "sha256": sha256(source_path)},
             "measurement": measurement,
             "region_measurement": regions,
             "old_contract": old_contract,
-            "new_contract": new_contract,
+            "current_contract": current_contract,
+            "candidate_contracts": candidate_contracts,
             "decision_evidence": decision_evidence,
             "old_metrics": metric_summary(source, old),
-            "new_metrics": metric_summary(source, new),
+            "current_metrics": metric_summary(source, current),
+            "candidate_metrics": candidate_metrics,
+            "pairwise_candidate_rgb_mae": pairwise,
+            "target_exploration_status": exploration_status,
+            "selected_identifier": selected_identifier,
+            "selection_basis": "provisional_engineering_proxy_only_not_aesthetic_preference",
+            "selection_evidence": [
+                {"identifier": identifier, "engineering_signal": score, "endpoint_damage": damage}
+                for score, identifier, damage in eligible
+            ],
             "technical_status": "WINDOWS_SCREENING_ONLY_APPLE_AND_HUMAN_REVIEW_PENDING",
             "human_aesthetic_status": "pending_human_review",
             "target_posthoc": target_record,
@@ -454,7 +744,8 @@ def main() -> int:
     )
     (OUTPUT_ROOT / "README.txt").write_text(
         "Windows contract projection only; not Apple Core Image or iPhone evidence.\n"
-        "NEW reads only A and locally available masks. Autumn T is copied and compared only after NEW is rendered.\n"
+        "CURRENT and all three candidates read only A and locally available masks. Autumn T is copied and compared only after all candidates are rendered.\n"
+        "Candidate selection is a provisional engineering proxy, not a professional aesthetic score.\n"
         "Human aesthetic status: pending_human_review.\n",
         encoding="utf-8",
     )

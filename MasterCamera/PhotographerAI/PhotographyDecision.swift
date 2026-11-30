@@ -1,6 +1,7 @@
 import Foundation
 
 struct PhotographyDecision: Equatable, Sendable {
+    let targetProfileIdentifier: String
     let sceneStrategy: SceneStrategy
     let context: PhotographyContext
     let aestheticTarget: AestheticTarget
@@ -66,6 +67,7 @@ struct PhotographyDecision: Equatable, Sendable {
             )
         }
         return PhotographyDecision(
+            targetProfileIdentifier: targetProfileIdentifier,
             sceneStrategy: sceneStrategy,
             context: context,
             aestheticTarget: aestheticTarget,

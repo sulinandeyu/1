@@ -88,6 +88,7 @@ final class PhotographyDecisionEngine {
             )
             : nil
         return PhotographyDecision(
+            targetProfileIdentifier: planningProfile?.hypothesisIdentifier ?? "adaptive-technical-baseline",
             sceneStrategy: strategy,
             context: context,
             aestheticTarget: aestheticPlan == nil ? .neutral : .measuredHarmony,
@@ -1423,6 +1424,9 @@ struct AestheticPhotographyPlan: Equatable, Sendable {
     let neutralHighlightProtectionTarget: Float
     let warmCoolSeparationTarget: Float
     let softHighlightTarget: Float
+    let shadowColorVectorTarget: TonalColorVector
+    let midtoneColorVectorTarget: TonalColorVector
+    let highlightColorVectorTarget: TonalColorVector
     let tonalStructure: AestheticTonalStructure
     let groundLuminanceTarget: Float?
     let vegetationLuminanceTarget: Float?
@@ -1757,6 +1761,9 @@ struct AestheticPhotographyPlanner {
             neutralHighlightProtectionTarget: regionalIntent?.neutralHighlightProtectionTarget ?? 0,
             warmCoolSeparationTarget: regionalIntent?.warmCoolSeparationTarget ?? 0,
             softHighlightTarget: regionalIntent?.softHighlightTarget ?? 0,
+            shadowColorVectorTarget: regionalIntent?.shadowColorVectorTarget ?? .neutral,
+            midtoneColorVectorTarget: regionalIntent?.midtoneColorVectorTarget ?? .neutral,
+            highlightColorVectorTarget: regionalIntent?.highlightColorVectorTarget ?? .neutral,
             tonalStructure: targetProfile.regionalIntent?.tonalStructure ?? .continuity,
             groundLuminanceTarget: targetProfile.regionalIntent?.groundLuminanceTarget,
             vegetationLuminanceTarget: targetProfile.regionalIntent?.vegetationLuminanceTarget,
@@ -2289,8 +2296,11 @@ struct AdaptivePhotographyParameterSolver {
         let isOvercast = conditions.contains(.overcast)
         let hasPerson = analysis.containsPersonEvidence
         let reliability = analysis.sceneRecognitionDiagnostics.status == .failed ? Float(0.72) : 1
-        let usesPhotographicMaster = targetProfile?.hypothesisIdentifier
-            == "B-production-photographic-master-v2"
+        let productionIdentifier = targetProfile?.hypothesisIdentifier ?? ""
+        let usesPhotographicMaster = productionIdentifier == "B-production-photographic-master-v2"
+            || productionIdentifier == "B-production-tonal-architecture"
+            || productionIdentifier == "B-production-color-relationship"
+            || productionIdentifier == "B-production-spatial-hierarchy"
 
         let targetLuminance = target.luminance
         let luminanceDelta = targetLuminance - analysis.averageLuminance
@@ -2315,7 +2325,15 @@ struct AdaptivePhotographyParameterSolver {
         )
 
         let recoverableHighlights = max(0, analysis.highlightRatio - analysis.whiteRatio)
-        let highlightCompression = min(0.5, recoverableHighlights * 1.8 + analysis.whiteRatio * 0.7)
+        let targetHighlightCompression = usesPhotographicMaster
+            ? max(0, analysis.highlightRatio - target.highlightRatio)
+            : 0
+        let highlightCompression = min(
+            0.5,
+            recoverableHighlights * 1.8
+                + analysis.whiteRatio * 0.7
+                + targetHighlightCompression * 1.15
+        )
         recipe.highlightAmount = bounded(1 - highlightCompression, 0.46...1)
         recipe.highlightRollOff = bounded(highlightCompression * 0.9, 0...0.55)
         recipe.whitePoint = bounded(1 - analysis.whiteRatio * 0.18, 0.965...1)
@@ -2326,7 +2344,18 @@ struct AdaptivePhotographyParameterSolver {
         let recoverableShadows = max(0, analysis.shadowRatio - analysis.blackRatio)
         let noiseHeadroom = max(0.28, 1 - analysis.noiseEstimate * 2.4)
         let shadowCeiling: Float = isNight ? 0.18 : 0.46
-        recipe.shadowAmount = bounded(recoverableShadows * 0.72 * noiseHeadroom, 0...shadowCeiling)
+        let targetShadowOpening = usesPhotographicMaster
+            ? max(0, analysis.shadowRatio - target.shadowRatio)
+            : 0
+        let targetShadowDeepening = usesPhotographicMaster
+            ? max(0, target.shadowRatio - analysis.shadowRatio)
+            : 0
+        recipe.shadowAmount = bounded(
+            recoverableShadows * 0.72 * noiseHeadroom
+                + targetShadowOpening * 1.45 * noiseHeadroom
+                - targetShadowDeepening * 0.52,
+            0...shadowCeiling
+        )
         recipe.shadowRollOff = bounded(recoverableShadows * 0.55, 0...0.42)
 
         let depthTarget = target.contrast
@@ -2357,8 +2386,8 @@ struct AdaptivePhotographyParameterSolver {
         )
         recipe.brightness = bounded(luminanceDelta * 0.075, -0.035...0.035)
         recipe.lowerMidtoneLift = bounded(
-            (target.shadowRatio - analysis.shadowRatio) * -0.12 * noiseHeadroom,
-            0...0.06
+            targetShadowOpening * (usesPhotographicMaster ? 0.52 : 0.12) * noiseHeadroom,
+            0...0.075
         )
         recipe.midtoneBias = bounded(luminanceDelta * 0.08, -0.035...0.035)
         recipe.upperMidtoneSeparation = bounded(
@@ -2451,12 +2480,14 @@ struct AdaptivePhotographyParameterSolver {
             : 0
         recipe.shadowZoneExposureEV = bounded(
             recoverableShadows * 0.24 * noiseHeadroom
-                + photographicDepthDemand * max(0, 0.055 - percentile.p10) * 0.34,
+                + photographicDepthDemand * max(0, 0.055 - percentile.p10) * 0.34
+                + targetShadowOpening * 0.82 * noiseHeadroom,
             0...(isNight ? 0.1 : 0.18)
         )
         recipe.highlightZoneExposureEV = -bounded(
             recoverableHighlights * 0.7
-                + photographicDepthDemand * max(0, percentile.p90 - 0.72) * 0.18,
+                + photographicDepthDemand * max(0, percentile.p90 - 0.72) * 0.18
+                + targetHighlightCompression * 0.72,
             0...0.2
         )
         let luminanceResidual = recoverableShadows + recoverableHighlights
@@ -2638,6 +2669,62 @@ struct AdaptivePhotographyParameterSolver {
                 -0.065...0.04
             )
         }
+        if usesPhotographicMaster, !hasPerson, let aestheticPlan {
+            // PT-AUTOCOLOR-002: eight-range density hierarchy from this image's
+            // measured coverage. A broad dominant range is restrained; a real
+            // but subordinate range may receive density. This is deliberately
+            // independent of scene names and cannot manufacture an absent hue.
+            let hue = analysis.hueDistribution
+            let hierarchyStrength = bounded(
+                max(
+                    aestheticPlan.colorSeparationStrength,
+                    aestheticPlan.warmCoolSeparationTarget * 0.72
+                ),
+                0...0.32
+            )
+            func densityDelta(_ coverage: Float) -> Float {
+                guard coverage >= 0.012, hierarchyStrength > 0.001 else { return 0 }
+                let accent = bounded((coverage - 0.018) / 0.15, 0...1)
+                let dominance = bounded((coverage - 0.28) / 0.38, 0...1)
+                return bounded(
+                    accent * hierarchyStrength * 0.42
+                        - dominance * hierarchyStrength * 0.76,
+                    -0.12...0.10
+                )
+            }
+            recipe.hsl.redSaturation = bounded(
+                recipe.hsl.redSaturation + densityDelta(hue.red),
+                -0.16...0.16
+            )
+            recipe.hsl.orangeSaturation = bounded(
+                recipe.hsl.orangeSaturation + densityDelta(hue.orange),
+                -0.16...0.18
+            )
+            recipe.hsl.yellowSaturation = bounded(
+                recipe.hsl.yellowSaturation + densityDelta(hue.yellow),
+                -0.16...0.20
+            )
+            recipe.hsl.greenSaturation = bounded(
+                recipe.hsl.greenSaturation + densityDelta(hue.green),
+                -0.16...0.15
+            )
+            recipe.hsl.cyanSaturation = bounded(
+                recipe.hsl.cyanSaturation + densityDelta(hue.cyan),
+                -0.14...0.13
+            )
+            recipe.hsl.blueSaturation = bounded(
+                recipe.hsl.blueSaturation + densityDelta(hue.blue),
+                -0.16...0.14
+            )
+            recipe.hsl.purpleSaturation = bounded(
+                recipe.hsl.purpleSaturation + densityDelta(hue.purple),
+                -0.14...0.12
+            )
+            recipe.hsl.magentaSaturation = bounded(
+                recipe.hsl.magentaSaturation + densityDelta(hue.magenta),
+                -0.14...0.12
+            )
+        }
         if let sky = analysis.skyStatistics,
            analysis.skyMask?.qualityAssessment.isUsable == true {
             let ambientDesaturation = aestheticPlan?.ambientDesaturationStrength ?? 0
@@ -2778,9 +2865,39 @@ struct AdaptivePhotographyParameterSolver {
                 aestheticPlan.warmAccentStrength,
                 aestheticPlan.highlightWarmTarget * 4
             ).clamped(to: 0...0.32)
+            // Older diagnostic profiles predate explicit vector targets. Keep
+            // their established behaviour isolated, while all PT-AUTOCOLOR-002
+            // production profiles carry source-measured vectors.
+            let resolvedShadowVector = aestheticPlan.shadowColorVectorTarget.isNeutral
+                ? TonalColorVector(
+                    red: -0.052, green: 0.004, blue: 0.058,
+                    amount: max(aestheticPlan.shadowCoolTarget, coolStrength * 0.62)
+                        .clamped(to: 0...0.62)
+                )
+                : aestheticPlan.shadowColorVectorTarget
+            let resolvedMidtoneVector = aestheticPlan.midtoneColorVectorTarget.isNeutral
+                ? TonalColorVector(
+                    red: -0.038, green: 0.003, blue: 0.043,
+                    amount: max(aestheticPlan.midtoneCoolTarget, coolStrength * 0.42)
+                        .clamped(to: 0...0.42)
+                )
+                : aestheticPlan.midtoneColorVectorTarget
+            let resolvedHighlightVector = aestheticPlan.highlightColorVectorTarget.isNeutral
+                ? TonalColorVector(
+                    red: 0.045, green: 0.010, blue: -0.038,
+                    amount: max(aestheticPlan.highlightWarmTarget, warmStrength * 0.15)
+                        .clamped(to: 0...0.12)
+                )
+                : aestheticPlan.highlightColorVectorTarget
             let professionalColorDemand = max(
-                coolStrength,
-                max(warmStrength, aestheticPlan.warmCoolSeparationTarget)
+                max(
+                    resolvedShadowVector.amount,
+                    resolvedMidtoneVector.amount
+                ),
+                max(
+                    resolvedHighlightVector.amount,
+                    max(coolStrength, max(warmStrength, aestheticPlan.warmCoolSeparationTarget))
+                )
             )
             if professionalColorDemand >= 0.055 {
                 let curveIntensity = (
@@ -2788,58 +2905,48 @@ struct AdaptivePhotographyParameterSolver {
                         + coolStrength * 0.42
                         + warmStrength * 0.24
                 ).clamped(to: 0.16...0.58)
+                let shadowVector = resolvedShadowVector
+                let midtoneVector = resolvedMidtoneVector
+                let highlightVector = resolvedHighlightVector
+                func channelCurve(
+                    shadow: Float,
+                    midtone: Float,
+                    highlight: Float
+                ) -> SevenPointChannelCurve {
+                    SevenPointChannelCurve(
+                        black: 0,
+                        shadow: (0.08 + shadow * 0.22).clamped(to: 0.055...0.105),
+                        lowerMidtone: (0.22 + shadow * 0.13 + midtone * 0.08)
+                            .clamped(to: 0.19...0.25),
+                        midtone: (0.50 + midtone * 0.10).clamped(to: 0.47...0.53),
+                        upperMidtone: (0.72 + midtone * 0.06 + highlight * 0.09)
+                            .clamped(to: 0.69...0.75),
+                        highlight: (0.90 + highlight * 0.18).clamped(to: 0.875...0.925),
+                        white: 1
+                    )
+                }
                 recipe.rgbCurves = ProfessionalRGBCurves(
-                    red: SevenPointChannelCurve(
-                        black: 0,
-                        shadow: 0.08 - coolStrength * 0.016,
-                        lowerMidtone: 0.22 - coolStrength * 0.010,
-                        midtone: 0.50,
-                        upperMidtone: 0.72 + warmStrength * 0.010,
-                        highlight: 0.90 + warmStrength * 0.012,
-                        white: 1
+                    red: channelCurve(
+                        shadow: shadowVector.red * shadowVector.amount,
+                        midtone: midtoneVector.red * midtoneVector.amount,
+                        highlight: highlightVector.red * highlightVector.amount
                     ),
-                    green: SevenPointChannelCurve(
-                        black: 0,
-                        shadow: 0.08 + coolStrength * 0.002,
-                        lowerMidtone: 0.22 + coolStrength * 0.001,
-                        midtone: 0.50,
-                        upperMidtone: 0.72 + warmStrength * 0.002,
-                        highlight: 0.90 + warmStrength * 0.003,
-                        white: 1
+                    green: channelCurve(
+                        shadow: shadowVector.green * shadowVector.amount,
+                        midtone: midtoneVector.green * midtoneVector.amount,
+                        highlight: highlightVector.green * highlightVector.amount
                     ),
-                    blue: SevenPointChannelCurve(
-                        black: 0,
-                        shadow: 0.08 + coolStrength * 0.014,
-                        lowerMidtone: 0.22 + coolStrength * 0.009,
-                        midtone: 0.50,
-                        upperMidtone: 0.72 - warmStrength * 0.006,
-                        highlight: 0.90 - warmStrength * 0.008,
-                        white: 1
+                    blue: channelCurve(
+                        shadow: shadowVector.blue * shadowVector.amount,
+                        midtone: midtoneVector.blue * midtoneVector.amount,
+                        highlight: highlightVector.blue * highlightVector.amount
                     ),
                     intensity: curveIntensity
                 ).clamped()
                 recipe.tonalColorGrade = ProfessionalTonalColorGrade(
-                    shadows: TonalColorVector(
-                        red: -0.052,
-                        green: 0.004,
-                        blue: 0.058,
-                        amount: max(aestheticPlan.shadowCoolTarget, coolStrength * 0.62)
-                            .clamped(to: 0...0.62)
-                    ),
-                    midtones: TonalColorVector(
-                        red: -0.038,
-                        green: 0.003,
-                        blue: 0.043,
-                        amount: max(aestheticPlan.midtoneCoolTarget, coolStrength * 0.42)
-                            .clamped(to: 0...0.42)
-                    ),
-                    highlights: TonalColorVector(
-                        red: 0.045,
-                        green: 0.010,
-                        blue: -0.038,
-                        amount: max(aestheticPlan.highlightWarmTarget, warmStrength * 0.15)
-                            .clamped(to: 0...0.12)
-                    ),
+                    shadows: shadowVector,
+                    midtones: midtoneVector,
+                    highlights: highlightVector,
                     neutralChromaProtection: aestheticPlan.neutralHighlightProtectionTarget
                         .clamped(to: 0.68...0.94),
                     highlightNeutralProtection: max(
@@ -3163,6 +3270,36 @@ final class PhotographyDirector {
 /// The candidates are not LUTs: every recipe starts from the current photo's measured
 /// recipe and is varied only in response to its diagnosed problems and reliable regions.
 struct PhotographyCandidatePlanner {
+    /// PT-AUTOCOLOR-002. Each photographic-master candidate already comes from
+    /// an independently generated target and a complete parameter solve. Do not
+    /// mutate the same recipe by a few percent here; preserve the one-to-one
+    /// target -> recipe -> rendered-pixel evidence chain.
+    func makeTargetExplorationPlan(
+        decision: PhotographyDecision
+    ) -> PhotographyEditPlan {
+        let intent: PhotographyCandidateIntent
+        if decision.targetProfileIdentifier.contains("color-relationship") {
+            intent = .targeted
+        } else if decision.targetProfileIdentifier.contains("spatial-hierarchy") {
+            intent = .dimensional
+        } else {
+            intent = .natural
+        }
+        return PhotographyEditPlan(
+            id: decision.targetProfileIdentifier,
+            intent: intent,
+            adjustments: adjustments(
+                intent: intent,
+                recipe: decision.recipe,
+                decision: decision,
+                problems: PhotoProblemReport(problems: [])
+            ),
+            recipe: decision.recipe,
+            rationale: "独立摄影目标 \(decision.targetProfileIdentifier) 已由当前图测量求解；候选必须真实渲染、复测并通过技术门，选择依据仍是暂定工程代理。",
+            parameterEvidence: decision.parameterEvidence
+        )
+    }
+
     func makePlans(
         decision: PhotographyDecision,
         analysis: PhotoAnalysis,
