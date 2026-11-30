@@ -367,6 +367,50 @@ struct AestheticRegionalTargetIntent: Equatable, Sendable {
     let midtoneColorVectorTarget: TonalColorVector = .neutral
     let highlightColorVectorTarget: TonalColorVector = .neutral
 
+    init(
+        tonalStructure: AestheticTonalStructure,
+        groundLuminanceTarget: Float?,
+        vegetationLuminanceTarget: Float?,
+        skyLuminanceTarget: Float?,
+        architectureLuminanceTarget: Float?,
+        groundVegetationDeltaTarget: Float?,
+        selectiveColorStrength: Float,
+        midtoneDepth: Float,
+        environmentCoolStrength: Float,
+        warmAccentStrength: Float,
+        ambientDesaturationStrength: Float,
+        shadowCoolTarget: Float,
+        midtoneCoolTarget: Float,
+        highlightWarmTarget: Float,
+        neutralHighlightProtectionTarget: Float,
+        warmCoolSeparationTarget: Float,
+        softHighlightTarget: Float,
+        shadowColorVectorTarget: TonalColorVector = .neutral,
+        midtoneColorVectorTarget: TonalColorVector = .neutral,
+        highlightColorVectorTarget: TonalColorVector = .neutral
+    ) {
+        self.tonalStructure = tonalStructure
+        self.groundLuminanceTarget = groundLuminanceTarget
+        self.vegetationLuminanceTarget = vegetationLuminanceTarget
+        self.skyLuminanceTarget = skyLuminanceTarget
+        self.architectureLuminanceTarget = architectureLuminanceTarget
+        self.groundVegetationDeltaTarget = groundVegetationDeltaTarget
+        self.selectiveColorStrength = selectiveColorStrength
+        self.midtoneDepth = midtoneDepth
+        self.environmentCoolStrength = environmentCoolStrength
+        self.warmAccentStrength = warmAccentStrength
+        self.ambientDesaturationStrength = ambientDesaturationStrength
+        self.shadowCoolTarget = shadowCoolTarget
+        self.midtoneCoolTarget = midtoneCoolTarget
+        self.highlightWarmTarget = highlightWarmTarget
+        self.neutralHighlightProtectionTarget = neutralHighlightProtectionTarget
+        self.warmCoolSeparationTarget = warmCoolSeparationTarget
+        self.softHighlightTarget = softHighlightTarget
+        self.shadowColorVectorTarget = shadowColorVectorTarget
+        self.midtoneColorVectorTarget = midtoneColorVectorTarget
+        self.highlightColorVectorTarget = highlightColorVectorTarget
+    }
+
     var traceSummary: String {
         func value(_ number: Float?) -> String {
             number.map { String(format: "%.3f", $0) } ?? "n/a"
