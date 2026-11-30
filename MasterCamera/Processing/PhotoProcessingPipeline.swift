@@ -2756,10 +2756,35 @@ final class PhotoProcessingPipeline {
             // rejected B. Correct the operators responsible for depth instead
             // of brightening the frame or relaxing the quality threshold.
             recipe.toneCurveStyle = .cinematic
-            recipe.toneCurveAmount += (residual * 0.92).clamped(to: 0...0.28)
-            recipe.contrast += (residual * 0.72).clamped(to: 0...0.17)
-            recipe.localContrastAmount += (residual * 0.34).clamped(to: 0...0.10)
-            recipe.upperMidtoneSeparation += (residual * 0.24).clamped(to: 0...0.065)
+            let hasColorSafetyFailure = !set.isDisjoint(with: [
+                .oversaturated,
+                .abnormalColorCast,
+                .neutralColorDrift,
+                .globalWarmCast,
+                .globalGreenCast
+            ])
+            if hasColorSafetyFailure {
+                // A chromatic safety failure and a flat luminance span require
+                // different operators. Increasing both the global S-curve and
+                // contrast made already warm fixtures more chromatic and pushed
+                // protected neutral midtones below the safety boundary. Keep
+                // the measured curve, build depth primarily with bounded local
+                // and upper-midtone separation, and let the colour branch below
+                // remove the offending chromatic operation.
+                recipe.contrast += (residual * 0.46).clamped(to: 0...0.085)
+                recipe.localContrastAmount += (residual * 0.34).clamped(to: 0...0.10)
+                recipe.upperMidtoneSeparation += (residual * 0.18).clamped(to: 0...0.05)
+                if colorIntegrity.protectedNeutralLuminanceShift < -0.05 {
+                    if recipe.exposureEV < 0 { recipe.exposureEV *= 0.72 }
+                    if recipe.midtoneBias < 0 { recipe.midtoneBias *= 0.5 }
+                    recipe.toneCurveAmount *= 0.86
+                }
+            } else {
+                recipe.toneCurveAmount += (residual * 0.92).clamped(to: 0...0.28)
+                recipe.contrast += (residual * 0.72).clamped(to: 0...0.17)
+                recipe.localContrastAmount += (residual * 0.34).clamped(to: 0...0.10)
+                recipe.upperMidtoneSeparation += (residual * 0.24).clamped(to: 0...0.065)
+            }
         }
 
         if set.contains(.tooHarsh) || set.contains(.overprocessedDetail) {
