@@ -2771,13 +2771,56 @@ final class PhotoProcessingPipeline {
                 // the measured curve, build depth primarily with bounded local
                 // and upper-midtone separation, and let the colour branch below
                 // remove the offending chromatic operation.
-                recipe.contrast += (residual * 0.46).clamped(to: 0...0.085)
-                recipe.localContrastAmount += (residual * 0.34).clamped(to: 0...0.10)
-                recipe.upperMidtoneSeparation += (residual * 0.18).clamped(to: 0...0.05)
+                // Do not chase the full creative contrast target while the
+                // rendered pixels already show a colour-integrity failure. At
+                // this stage only cross the technical flatness boundary; the
+                // original creative target remains recorded as unmet.
+                let safeContrastResidual = max(
+                    0,
+                    min(target.contrast, 0.255) - measured.contrastRange
+                )
+                recipe.contrast += (safeContrastResidual * 0.55).clamped(to: 0...0.035)
+                recipe.localContrastAmount += (safeContrastResidual * 0.42).clamped(to: 0...0.025)
+                recipe.upperMidtoneSeparation += (safeContrastResidual * 0.20).clamped(to: 0...0.012)
+
+                // The failure is based on actual output pixels, so attenuate
+                // the custom colour operators that produced it rather than
+                // inferring safety from their nominal cool/warm directions.
+                recipe.rgbCurves = softenedRGBCurves(recipe.rgbCurves, factor: 0.42)
+                recipe.tonalColorGrade = ProfessionalTonalColorGrade(
+                    shadows: TonalColorVector(
+                        red: recipe.tonalColorGrade.shadows.red,
+                        green: recipe.tonalColorGrade.shadows.green,
+                        blue: recipe.tonalColorGrade.shadows.blue,
+                        amount: recipe.tonalColorGrade.shadows.amount * 0.36
+                    ),
+                    midtones: TonalColorVector(
+                        red: recipe.tonalColorGrade.midtones.red,
+                        green: recipe.tonalColorGrade.midtones.green,
+                        blue: recipe.tonalColorGrade.midtones.blue,
+                        amount: recipe.tonalColorGrade.midtones.amount * 0.36
+                    ),
+                    highlights: TonalColorVector(
+                        red: recipe.tonalColorGrade.highlights.red,
+                        green: recipe.tonalColorGrade.highlights.green,
+                        blue: recipe.tonalColorGrade.highlights.blue,
+                        amount: recipe.tonalColorGrade.highlights.amount * 0.28
+                    ),
+                    neutralChromaProtection: max(
+                        recipe.tonalColorGrade.neutralChromaProtection,
+                        0.94
+                    ),
+                    highlightNeutralProtection: max(
+                        recipe.tonalColorGrade.highlightNeutralProtection,
+                        0.95
+                    )
+                )
+                let saturationExcess = max(0, measured.averageSaturation - target.saturation)
+                recipe.saturation -= (saturationExcess * 0.72).clamped(to: 0...0.14)
                 if colorIntegrity.protectedNeutralLuminanceShift < -0.05 {
                     if recipe.exposureEV < 0 { recipe.exposureEV *= 0.72 }
                     if recipe.midtoneBias < 0 { recipe.midtoneBias *= 0.5 }
-                    recipe.toneCurveAmount *= 0.86
+                    recipe.toneCurveAmount *= 0.94
                 }
             } else {
                 recipe.toneCurveAmount += (residual * 0.92).clamped(to: 0...0.28)
