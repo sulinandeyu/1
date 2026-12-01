@@ -41,6 +41,7 @@ let package = Package(
                 "PhotographerAI/PhotographyReferenceMatcher.swift",
                 "PhotographerAI/AutomaticPhotographyDirectorV2.swift",
                 "PhotographerAI/SceneStrategy.swift",
+                "QualityControl/QualityCheckResult.swift",
                 "Storage/OriginalPhotoRetentionStore.swift"
             ],
             resources: [.process("ReferenceData")]
