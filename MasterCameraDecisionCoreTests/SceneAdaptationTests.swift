@@ -564,15 +564,14 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertTrue(result.treatmentPlan.regionalTreatments.contains { $0.region == .ground })
         XCTAssertTrue(result.treatmentPlan.regionalTreatments.contains { $0.region == .vegetation })
         // Recognition failure removes label-derived colour assumptions, but it
-        // must not erase bounded colour evidence measured inside a reliable
-        // vegetation mask. This is not a scene preset: changing/removing the
-        // measured mask still exercises the neutral fallback in the adjacent
-        // failure test.
+        // must not erase colour evidence measured inside a reliable vegetation
+        // mask. The response may use the complete renderer domain; evidence
+        // confidence is recorded separately and is not a strength multiplier.
         XCTAssertEqual(result.recipe.hsl.mathMode, .perceptualHSL)
         XCTAssertGreaterThan(result.recipe.hsl.greenSaturation, 0)
-        XCTAssertLessThanOrEqual(result.recipe.hsl.greenSaturation, 0.03)
+        XCTAssertLessThanOrEqual(result.recipe.hsl.greenSaturation, 1)
         XCTAssertGreaterThan(result.recipe.hsl.greenLuminance, 0)
-        XCTAssertLessThanOrEqual(result.recipe.hsl.greenLuminance, 0.03)
+        XCTAssertLessThanOrEqual(result.recipe.hsl.greenLuminance, 1)
         XCTAssertEqual(result.recipe.hsl.redSaturation, 0)
         XCTAssertEqual(result.recipe.hsl.blueSaturation, 0)
     }
@@ -1401,7 +1400,7 @@ final class SceneAdaptationTests: XCTestCase {
             .inputEvidence.contains("无中性色样本") == true)
     }
 
-    func testMixedLightReducesNeutralEvidenceWhiteBalanceMagnitude() {
+    func testMixedLightDoesNotAttenuateNeutralEvidenceWhiteBalanceMagnitude() {
         let neutral = neutralStatistics(red: 0.43, green: 0.47, blue: 0.51)
         let uniform = fixture(
             red: 0.4,
@@ -1420,9 +1419,10 @@ final class SceneAdaptationTests: XCTestCase {
             neutralColorStatistics: neutral
         )
 
-        XCTAssertGreaterThan(
-            abs(decision(for: uniform).recipe.temperatureShift),
-            abs(decision(for: mixed).recipe.temperatureShift)
+        XCTAssertEqual(
+            decision(for: uniform).recipe.temperatureShift,
+            decision(for: mixed).recipe.temperatureShift,
+            accuracy: 0.0001
         )
     }
 
@@ -1557,7 +1557,13 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertEqual(analysis.subjectPriorityProfile.mode, .globalHarmony)
         XCTAssertNil(RegionalPixelAdjustment.make(region: .subject, analysis: analysis, recipe: result.recipe))
         XCTAssertFalse(result.parameterEvidence.isEmpty)
-        XCTAssertGreaterThan(result.recipe.luminanceMaskStrength, 0)
+        let hasExecutableGlobalExpression = result.recipe.toneCurveAmount > 0.001
+            || abs(result.recipe.exposureEV) > 0.001
+            || abs(result.recipe.contrast - 1) > 0.001
+            || result.recipe.hsl != .neutral
+            || !result.recipe.rgbCurves.isIdentity
+            || !result.recipe.tonalColorGrade.isNeutral
+        XCTAssertTrue(hasExecutableGlobalExpression)
         XCTAssertTrue(result.actions.contains { $0.title.contains("场景识别失败") })
         XCTAssertTrue(result.actions.contains { $0.title.contains("局部分割降级") })
     }
@@ -2111,7 +2117,7 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertEqual(recipe.skySaturation, 1, accuracy: 0.0001)
     }
 
-    func testInverseResearchBoundaryDoesNotBroadenProductionRecipe() {
+    func testProductionAndResearchRecipesShareRendererMathematicalDomain() {
         let production = ManualPhotographyParameters(
             identifier: "product-boundary",
             exposureEV: -0.53,
@@ -2121,10 +2127,10 @@ final class SceneAdaptationTests: XCTestCase {
         ).makeRecipe()
         let research = ManualPhotographyParameters.inverseR3Verification.makeRecipe()
 
-        XCTAssertEqual(production.exposureEV, -0.35, accuracy: 0.0001)
-        XCTAssertEqual(production.contrast, 1.14, accuracy: 0.0001)
-        XCTAssertEqual(production.lowerMidtoneLift, -0.08, accuracy: 0.0001)
-        XCTAssertEqual(production.midtoneBias, -0.08, accuracy: 0.0001)
+        XCTAssertEqual(production.exposureEV, -0.53, accuracy: 0.0001)
+        XCTAssertEqual(production.contrast, 1.20, accuracy: 0.0001)
+        XCTAssertEqual(production.lowerMidtoneLift, -0.17, accuracy: 0.0001)
+        XCTAssertEqual(production.midtoneBias, -0.25, accuracy: 0.0001)
         XCTAssertEqual(research.exposureEV, -0.5606130, accuracy: 0.0001)
         XCTAssertEqual(research.contrast, 1.2665886, accuracy: 0.0001)
         XCTAssertEqual(research.lowerMidtoneLift, -0.1260555, accuracy: 0.0001)
@@ -3517,7 +3523,8 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertFalse(diagnostic.recipe.tonalColorGrade.isNeutral)
         XCTAssertEqual(diagnostic.recipe.colorGradeIntensity, 0, accuracy: 0.0001)
         XCTAssertGreaterThan(diagnostic.recipe.tonalColorGrade.shadows.amount, 0.05)
-        XCTAssertGreaterThan(diagnostic.recipe.tonalColorGrade.neutralChromaProtection, 0.45)
+        XCTAssertEqual(diagnostic.recipe.tonalColorGrade.neutralChromaProtection, 0, accuracy: 0.0001)
+        XCTAssertEqual(diagnostic.recipe.tonalColorGrade.highlightNeutralProtection, 0, accuracy: 0.0001)
     }
 
     func testMeasuredCinematicDiagnosticKeepsGlobalGradeWhenPersonEvidenceExists() {
@@ -3546,8 +3553,8 @@ final class SceneAdaptationTests: XCTestCase {
         )
 
         XCTAssertEqual(diagnostic.recipe.cinematicColorGradeMode, .measuredCoolCinematic)
-        XCTAssertGreaterThan(diagnostic.recipe.colorGradeIntensity, 0)
-        XCTAssertGreaterThan(diagnostic.recipe.shadowCoolAmount, 0)
+        XCTAssertEqual(diagnostic.recipe.colorGradeIntensity, 0, accuracy: 0.0001)
+        XCTAssertEqual(diagnostic.recipe.shadowCoolAmount, 0, accuracy: 0.0001)
         XCTAssertFalse(diagnostic.recipe.rgbCurves.isIdentity)
         XCTAssertFalse(diagnostic.recipe.tonalColorGrade.isNeutral)
         XCTAssertEqual(diagnostic.recipe.skinTextureProtection, 0)
@@ -3619,7 +3626,7 @@ final class SceneAdaptationTests: XCTestCase {
         })
     }
 
-    func testProductionProfileKeepsTonalMasterButDoesNotInventColorWhenRelationshipIsUnsupported() {
+    func testProductionProfileUsesCurrentPixelColorWhenRecognitionIsUnavailable() {
         let source = fixture(
             luminance: 0.50,
             contrast: 0.57,
@@ -3646,8 +3653,11 @@ final class SceneAdaptationTests: XCTestCase {
         )
 
         XCTAssertEqual(profile.hypothesisIdentifier, "B-production-photographic-master-v2")
-        XCTAssertTrue(decision.recipe.rgbCurves.isIdentity)
-        XCTAssertTrue(decision.recipe.tonalColorGrade.isNeutral)
+        XCTAssertTrue(
+            !decision.recipe.rgbCurves.isIdentity
+                || !decision.recipe.tonalColorGrade.isNeutral
+                || decision.recipe.hsl != .neutral
+        )
         XCTAssertGreaterThan(decision.recipe.toneCurveAmount, 0.1)
         XCTAssertNotNil(decision.aestheticPlan)
     }
@@ -3705,7 +3715,7 @@ final class SceneAdaptationTests: XCTestCase {
 
         XCTAssertGreaterThan(decision.recipe.toneCurveAmount, 0.1)
         XCTAssertFalse(decision.recipe.hsl == .neutral)
-        XCTAssertTrue(decision.actions.contains { $0.title.contains("保留可靠像素测量") })
+        XCTAssertTrue(decision.actions.contains { $0.title.contains("场景标签失败") })
     }
 
     func testBalancedExposureDoesNotForcePhotographicMasterIntoLegacyMicroEVWindow() {

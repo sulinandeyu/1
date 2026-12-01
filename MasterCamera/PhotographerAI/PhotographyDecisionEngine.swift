@@ -3291,11 +3291,11 @@ struct PhotographyCandidatePlanner {
             result.append(PhotographyPlannedAdjustment(
                 targetRegion: treatment.region,
                 adjustmentType: .localContrast,
-                intensity: min(0.14, recipe.localContrastAmount * treatment.confidence),
+                intensity: recipe.localContrastAmount,
                 confidence: treatment.confidence,
-                reason: treatment.reason,
+                reason: "\(treatment.reason) 置信度只描述证据可靠性，不缩放已经求解的执行参数。",
                 minimumValue: 0,
-                maximumValue: 0.14,
+                maximumValue: 1,
                 expectedEffect: treatment.objective,
                 fallbackBehavior: treatment.fallback
             ))
@@ -3307,10 +3307,10 @@ struct PhotographyCandidatePlanner {
                 intensity: recipe.vibrance,
                 confidence: 0.85,
                 reason: "依据当前照片平均饱和度补充自然饱和度。",
-                minimumValue: 0,
-                maximumValue: 0.32,
-                expectedEffect: "优先改善低饱和颜色，避免所有颜色同步过饱和。",
-                fallbackBehavior: "若候选出现过饱和则降低或关闭。"
+                minimumValue: -1,
+                maximumValue: 1,
+                expectedEffect: "按本图颜色分布改变低饱和颜色关系，不使用固定美学强度上限。",
+                fallbackBehavior: "仅在真实渲染产生裁切、非法值或伪影时重新求解。"
             ))
         }
         if recipe.luminanceMaskStrength > 0.001 {
@@ -3334,9 +3334,9 @@ struct PhotographyCandidatePlanner {
                 confidence: 0.82,
                 reason: "由暗部与高频残差估计触发。",
                 minimumValue: 0,
-                maximumValue: 0.06,
+                maximumValue: 0.1,
                 expectedEffect: "控制低照度噪点，同时保留真实纹理。",
-                fallbackBehavior: "人物纹理风险出现时限制到人物保护上限。"
+                fallbackBehavior: "若真实纹理被破坏则只重新求解降噪轴；人物存在不会衰减全局摄影调色。"
             ))
         }
         if recipe.sharpeningAmount > 0.001 {
@@ -3347,9 +3347,9 @@ struct PhotographyCandidatePlanner {
                 confidence: 0.8,
                 reason: "依据当前细节分数执行有限亮度锐化。",
                 minimumValue: 0,
-                maximumValue: 0.22,
+                maximumValue: 2,
                 expectedEffect: "改善边缘清晰度，不制造锐化白边。",
-                fallbackBehavior: "细节过硬或噪声增加时自动降低。"
+                fallbackBehavior: "只有实际白边、噪声放大或数值错误才触发重新求解。"
             ))
         }
         if recipe.grainAmount > 0.001 {
@@ -3360,7 +3360,7 @@ struct PhotographyCandidatePlanner {
                 confidence: 0.65,
                 reason: "仅在当前摄影风格和噪声余量允许时保留轻微颗粒。",
                 minimumValue: 0,
-                maximumValue: 0.12,
+                maximumValue: 1,
                 expectedEffect: "增加克制的摄影质感。",
                 fallbackBehavior: "低照度或噪声风险场景立即关闭。"
             ))
@@ -3371,11 +3371,11 @@ struct PhotographyCandidatePlanner {
                 adjustmentType: .tonalCurve,
                 intensity: recipe.toneCurveAmount,
                 confidence: 0.8,
-                reason: "原片没有明显技术问题，只进行低强度摄影整理。",
+                reason: "即使原片没有明显技术缺陷，仍执行由本图摄影表达目标求解的影调曲线。",
                 minimumValue: 0,
-                maximumValue: 0.32,
-                expectedEffect: "保持原有观感并改善细微层次。",
-                fallbackBehavior: "若技术质量没有改善则保留最克制方案。"
+                maximumValue: 1,
+                expectedEffect: "实现本图目标黑位、中间调层次和高光组织，不以接近原图为目标。",
+                fallbackBehavior: "仅在真实渲染故障时重新求解对应参数，不回退到保守旧配方。"
             ))
         }
         return result
@@ -3389,27 +3389,27 @@ struct PhotographyCandidatePlanner {
         let definition: (PhotographyAdjustmentType, Float, Float, Float)
         switch problem.kind {
         case .underexposed, .overexposed:
-            definition = (.globalExposure, recipe.exposureEV, -0.35, 0.35)
+            definition = (.globalExposure, recipe.exposureEV, -10, 10)
         case .clippedHighlights:
-            definition = (.highlightRecovery, 1 - recipe.highlightAmount, 0, 0.68)
+            definition = (.highlightRecovery, 1 - recipe.highlightAmount, 0, 1)
         case .blockedShadows:
-            definition = (.shadowRecovery, recipe.shadowAmount, 0, 0.68)
+            definition = (.shadowRecovery, recipe.shadowAmount, -1, 1)
         case .flatContrast, .harshContrast:
             definition = (.tonalCurve, recipe.toneCurveAmount, 0, 1)
         case .coolCast, .warmCast, .greenCast:
-            definition = (.whiteBalance, recipe.temperatureShift, -600, 600)
+            definition = (.whiteBalance, recipe.temperatureShift, -6_499, Float.greatestFiniteMagnitude)
         case .oversaturated:
-            definition = (.saturation, recipe.saturation, 0.96, 1.08)
+            definition = (.saturation, recipe.saturation, 0, 2)
         case .noiseRisk:
-            definition = (.noiseReduction, recipe.noiseReductionAmount, 0, 0.06)
+            definition = (.noiseReduction, recipe.noiseReductionAmount, 0, 0.1)
         case .backlitSubject:
-            definition = (.localExposure, recipe.subjectExposureEV, 0, 0.3)
+            definition = (.localExposure, recipe.subjectExposureEV, -10, 10)
         case .regionalUnderexposure:
-            definition = (.dodgeAndBurn, recipe.shadowZoneExposureEV, 0, 0.22)
+            definition = (.dodgeAndBurn, recipe.shadowZoneExposureEV, -10, 10)
         case .regionalFlatness:
-            definition = (.localContrast, recipe.localContrastAmount, 0, 0.28)
+            definition = (.localContrast, recipe.localContrastAmount, 0, 1)
         case .regionalHighlightRisk:
-            definition = (.highlightRecovery, abs(recipe.highlightZoneExposureEV), 0, 0.24)
+            definition = (.highlightRecovery, abs(recipe.highlightZoneExposureEV), 0, 10)
         }
         return PhotographyPlannedAdjustment(
             targetRegion: problem.affectedRegions.first ?? .global,
