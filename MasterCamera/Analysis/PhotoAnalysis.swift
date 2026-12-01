@@ -1158,7 +1158,7 @@ struct VisualSceneUnderstandingResult: Equatable, Sendable {
         )
         var protected = ["真实高光形态", "原始场景氛围"]
         if analysis.containsPersonEvidence {
-            protected += ["人脸结构", "皮肤纹理", "原始肤色色相"]
+            protected += ["人脸与身体结构", "禁止美颜/修复/重建/生成式修改"]
         }
         if analysis.skyMask?.qualityAssessment.isUsable == true {
             protected.append("天空区域真实亮部与云层")

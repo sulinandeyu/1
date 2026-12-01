@@ -586,8 +586,7 @@ struct PhotographyTargetProfile: Equatable, Sendable {
     ) -> PhotographyTargetProfile {
         let continuity = measuredBaseline(analysis: analysis, problems: problems)
         let source = analysis
-        let noiseHeadroom = (1 - source.noiseEstimate * 2.8).clamped(to: 0.28...1)
-        let portraitColorScale: Float = source.containsPersonEvidence ? 0.18 : 1
+        let noiseHeadroom = (1 - source.noiseEstimate * 2.8).clamped(to: 0...1)
 
         let ground = source.groundMask?.qualityAssessment.isUsable == true
             ? source.groundStatistics : nil
@@ -687,7 +686,7 @@ struct PhotographyTargetProfile: Equatable, Sendable {
                 + max(0, source.averageLuminance - 0.43) * 0.10
                 + tonalOrganizationOpportunity * 0.10
                 + hierarchyEvidence * 0.025
-        ).clamped(to: 0.018...0.085) * noiseHeadroom
+        ).clamped(to: 0...1) * noiseHeadroom
         let tonalStructure: AestheticTonalStructure
         if usableMasks.count >= 2 && hierarchyEvidence >= 0.20 {
             tonalStructure = .spatialHierarchy
@@ -697,29 +696,20 @@ struct PhotographyTargetProfile: Equatable, Sendable {
             tonalStructure = .continuity
         }
 
-        let mixedLightProtection = (1 - source.mixedLightScore * 1.5).clamped(to: 0.35...1)
+        let mixedLightProtection = (1 - source.mixedLightScore).clamped(to: 0...1)
         let environmentCoolStrength = (
             neutralEnvironmentEvidence
-                * (0.08 + regionalEvidence * 0.18)
                 * mixedLightProtection
-                * portraitColorScale
-        ).clamped(to: 0...0.28)
-        let warmAccentStrength = (
-            warmAccentEvidence * (0.10 + regionalEvidence * 0.18) * portraitColorScale
-        ).clamped(to: 0...0.27)
+        )
+        let warmAccentStrength = warmAccentEvidence
         let ambientDesaturationStrength = (
-            neutralEnvironmentEvidence * 0.075 * portraitColorScale
-        ).clamped(to: 0...0.075)
+            neutralEnvironmentEvidence * max(0, source.averageSaturation - 0.12)
+        )
         let warmCoolSeparation = (
             warmAccentEvidence
                 * neutralEnvironmentEvidence
-                * max(0.22, regionalEvidence)
-                * portraitColorScale
-        ).clamped(to: 0...0.30)
-        let neutralProtection = source.neutralColorStatistics.map {
-            ($0.isReliable ? 0.64 + $0.confidence * 0.28 : 0.58)
-                .clamped(to: 0.58...0.94)
-        } ?? 0.62
+        )
+        let neutralProtection: Float = 0
         let hue = source.hueDistribution
         let warmCoverage = hue.red * 0.35 + hue.orange + hue.yellow
         let coolCoverage = hue.cyan + hue.blue + hue.purple * 0.35
@@ -731,56 +721,48 @@ struct PhotographyTargetProfile: Equatable, Sendable {
             abs(measuredWarmCoolBalance) * 1.10
                 + abs(measuredGreenBalance) * 0.50
                 + hue.chromaticCoverage * 0.22
-        ).clamped(to: 0...1) * portraitColorScale
+        ).clamped(to: 0...1)
         let measuredShadowVector = TonalColorVector(
-            red: (-measuredWarmCoolBalance * 0.075 + measuredGreenBalance * 0.012)
-                .clamped(to: -0.065...0.065),
-            green: (-measuredGreenBalance * 0.045).clamped(to: -0.045...0.045),
-            blue: (measuredWarmCoolBalance * 0.075 + measuredGreenBalance * 0.010)
-                .clamped(to: -0.065...0.065),
-            amount: measuredColorDirectionStrength * 0.62
+            red: (-measuredWarmCoolBalance + measuredGreenBalance * 0.16).clamped(to: -1...1),
+            green: (-measuredGreenBalance).clamped(to: -1...1),
+            blue: (measuredWarmCoolBalance + measuredGreenBalance * 0.14).clamped(to: -1...1),
+            amount: measuredColorDirectionStrength
         ).clamped()
         let measuredMidtoneVector = TonalColorVector(
             red: measuredShadowVector.red * 0.62,
             green: measuredShadowVector.green * 0.62,
             blue: measuredShadowVector.blue * 0.62,
-            amount: measuredColorDirectionStrength * 0.40
+            amount: measuredColorDirectionStrength
         ).clamped()
         let measuredHighlightVector = TonalColorVector(
-            red: (measuredWarmCoolBalance * 0.050 - measuredGreenBalance * 0.006)
-                .clamped(to: -0.045...0.045),
-            green: (measuredGreenBalance * 0.018).clamped(to: -0.025...0.025),
-            blue: (-measuredWarmCoolBalance * 0.050 - measuredGreenBalance * 0.004)
-                .clamped(to: -0.045...0.045),
-            amount: measuredColorDirectionStrength * 0.20
+            red: (measuredWarmCoolBalance - measuredGreenBalance * 0.12).clamped(to: -1...1),
+            green: measuredGreenBalance.clamped(to: -1...1),
+            blue: (-measuredWarmCoolBalance - measuredGreenBalance * 0.10).clamped(to: -1...1),
+            amount: measuredColorDirectionStrength
         ).clamped()
 
         let groundTarget = ground.map { statistics in
             let dominance = max(0, statistics.averageLuminance - (vegetation?.averageLuminance ?? source.averageLuminance))
             let lowChroma = ((0.28 - statistics.averageSaturation) / 0.28).clamped(to: 0...1)
-            let safeFloor = max(
-                0.11,
-                source.luminancePercentiles.p05 + source.noiseEstimate * 0.12
-            ).clamped(to: 0.11...0.25)
             return (
                 statistics.averageLuminance
                     - (0.032 + dominance * 0.48 + hierarchyEvidence * 0.052) * lowChroma
-            ).clamped(to: safeFloor...0.68)
+            ).clamped(to: 0...1)
         }
         let vegetationTarget = vegetation.map { statistics in
             let darkDeficit = max(0, source.averageLuminance - statistics.averageLuminance)
             return (statistics.averageLuminance + darkDeficit * warmAccentEvidence * 0.10)
-                .clamped(to: 0.20...0.68)
+                .clamped(to: 0...1)
         }
         let skyTarget = sky.map { statistics in
             let highlightPressure = max(0, statistics.highlightRatio - 0.07)
             return (statistics.averageLuminance - min(0.055, highlightPressure * 0.12))
-                .clamped(to: 0.48...0.88)
+                .clamped(to: 0...1)
         }
         let architectureTarget = architecture.map { statistics in
             let highlightPressure = max(0, statistics.highlightRatio - 0.08)
             return (statistics.averageLuminance - min(0.025, highlightPressure * 0.06))
-                .clamped(to: 0.22...0.72)
+                .clamped(to: 0...1)
         }
         let intent = AestheticRegionalTargetIntent(
             tonalStructure: tonalStructure,
@@ -796,35 +778,35 @@ struct PhotographyTargetProfile: Equatable, Sendable {
             warmAccentStrength: warmAccentStrength,
             ambientDesaturationStrength: ambientDesaturationStrength,
             shadowCoolTarget: (environmentCoolStrength * (0.62 + hierarchyEvidence * 0.22))
-                .clamped(to: 0...0.34),
-            midtoneCoolTarget: (environmentCoolStrength * 0.38).clamped(to: 0...0.20),
-            highlightWarmTarget: (warmAccentStrength * 0.16).clamped(to: 0...0.04),
+                .clamped(to: 0...1),
+            midtoneCoolTarget: environmentCoolStrength.clamped(to: 0...1),
+            highlightWarmTarget: warmAccentStrength.clamped(to: 0...1),
             neutralHighlightProtectionTarget: neutralProtection,
             warmCoolSeparationTarget: warmCoolSeparation,
             softHighlightTarget: (0.30 + recoverableHighlights * 1.8)
-                .clamped(to: 0.30...0.74),
+                .clamped(to: 0...1),
             shadowColorVectorTarget: measuredShadowVector,
             midtoneColorVectorTarget: measuredMidtoneVector,
             highlightColorVectorTarget: measuredHighlightVector
         )
         let targetLuminance = (
             continuity.resolvedTarget.luminance - midtoneDepth * 0.34
-        ).clamped(to: 0.23...0.70)
+        ).clamped(to: 0...1)
         let targetContrast = (
             source.contrastRange
                 + tonalOrganizationOpportunity * 0.20 * noiseHeadroom
                 - max(0, source.contrastRange - 0.72) * 0.18
-        ).clamped(to: 0.42...0.78)
+        ).clamped(to: 0...1)
         let base = continuity.resolvedTarget
         let resolved = AdaptivePhotographyTarget(
             luminance: targetLuminance,
-            luminanceMinimum: (targetLuminance - 0.055).clamped(to: 0.18...0.66),
-            luminanceMaximum: (targetLuminance + 0.060).clamped(to: 0.30...0.76),
+            luminanceMinimum: (targetLuminance - 0.055).clamped(to: 0...1),
+            luminanceMaximum: (targetLuminance + 0.060).clamped(to: 0...1),
             contrast: targetContrast,
             shadowRatio: base.shadowRatio,
             highlightRatio: base.highlightRatio,
             saturation: (base.saturation - ambientDesaturationStrength * 0.05)
-                .clamped(to: 0.08...0.48),
+                .clamped(to: 0...1),
             atmosphereProtection: base.atmosphereProtection,
             rationale: String(
                 format: "正式 B 摄影母版由本图测量：结构=%@、影调深度 %.3f、层级证据 %.3f、暖色重点 %.3f、中性环境 %.3f、语义区域 %.3f、范围/空间证据 %.3f。",
@@ -848,14 +830,14 @@ struct PhotographyTargetProfile: Equatable, Sendable {
                     + 0.018
                     + tonalOrganizationOpportunity * 0.18 * noiseHeadroom
                     + reliableCoverage * 0.012
-            ).clamped(to: source.contrastRange...(source.contrastRange + 0.07)),
+            ).clamped(to: 0...1),
             regionalColorSeparationTarget: max(warmAccentStrength, warmCoolSeparation),
             subjectBackgroundDeltaTarget: continuity.subjectBackgroundDeltaTarget,
             regionalIntent: intent,
             rationale: [
                 resolved.rationale,
                 "PT-PRODUCTION-001：影调、颜色和区域目标分别由证据驱动；颜色证据不足不会清零已成立的影调目标。",
-                "对象区域执行仍要求真实可用语义蒙版；缺少蒙版时只使用如实记录的亮度范围、颜色范围和空间梯度。人物只允许摄影光色调整并保留原始肤色与纹理。"
+                "对象区域执行仍要求真实可用语义蒙版；缺少蒙版时只使用如实记录的亮度范围、颜色范围和空间梯度。人物正常参与全局摄影光色处理；只禁止美颜、几何、修复、重建和生成式修改。"
             ],
             preservedProperties: continuity.preservedProperties
         )
@@ -875,7 +857,7 @@ struct PhotographyTargetProfile: Equatable, Sendable {
         guard let baseIntent = base.regionalIntent else { return [base] }
 
         let percentile = source.luminancePercentiles
-        let noiseHeadroom = (1 - source.noiseEstimate * 2.7).clamped(to: 0.24...1)
+        let noiseHeadroom = (1 - source.noiseEstimate * 2.7).clamped(to: 0...1)
         let detailHeadroom = (source.detailScore / 0.24).clamped(to: 0.30...1)
         let shadowHeadroom = ((percentile.p10 - 0.025) / 0.19).clamped(to: 0...1)
         let highlightHeadroom = ((0.985 - percentile.p90) / 0.30).clamped(to: 0...1)
@@ -896,24 +878,21 @@ struct PhotographyTargetProfile: Equatable, Sendable {
         let neutralEvidence = source.neutralColorStatistics.map {
             ($0.isReliable ? $0.confidence : $0.confidence * 0.35).clamped(to: 0...1)
         } ?? ((0.24 - source.averageSaturation) / 0.24).clamped(to: 0...0.48)
-        let portraitScale: Float = source.containsPersonEvidence ? 0.16 : 1
         let colorDirectionEvidence = (
             abs(warmCoolBalance) * 1.15
                 + abs(greenMagentaBalance) * 0.55
                 + chromaticEvidence * 0.30
                 + neutralEvidence * 0.18
-        ).clamped(to: 0...1) * portraitScale
+        ).clamped(to: 0...1)
 
         // The environment direction is the measured counter-balance to the
         // source palette, not a universal teal shadow.  A warm-dominant source
         // gets a cooler opposing direction; a cool-dominant source gets the
         // inverse.  Green/magenta imbalance contributes independently.
         let shadowDirection = TonalColorVector(
-            red: (-warmCoolBalance * 0.075 + greenMagentaBalance * 0.012)
-                .clamped(to: -0.065...0.065),
-            green: (-greenMagentaBalance * 0.045).clamped(to: -0.045...0.045),
-            blue: (warmCoolBalance * 0.075 + greenMagentaBalance * 0.010)
-                .clamped(to: -0.065...0.065),
+            red: (-warmCoolBalance + greenMagentaBalance * 0.16).clamped(to: -1...1),
+            green: (-greenMagentaBalance).clamped(to: -1...1),
+            blue: (warmCoolBalance + greenMagentaBalance * 0.14).clamped(to: -1...1),
             amount: colorDirectionEvidence
         ).clamped()
         let midtoneDirection = TonalColorVector(
@@ -923,12 +902,10 @@ struct PhotographyTargetProfile: Equatable, Sendable {
             amount: colorDirectionEvidence * 0.68
         ).clamped()
         let highlightDirection = TonalColorVector(
-            red: (warmCoolBalance * 0.050 - greenMagentaBalance * 0.006)
-                .clamped(to: -0.045...0.045),
-            green: (greenMagentaBalance * 0.018).clamped(to: -0.025...0.025),
-            blue: (-warmCoolBalance * 0.050 - greenMagentaBalance * 0.004)
-                .clamped(to: -0.045...0.045),
-            amount: (colorDirectionEvidence * 0.52 * highlightHeadroom).clamped(to: 0...0.52)
+            red: (warmCoolBalance - greenMagentaBalance * 0.12).clamped(to: -1...1),
+            green: greenMagentaBalance.clamped(to: -1...1),
+            blue: (-warmCoolBalance - greenMagentaBalance * 0.10).clamped(to: -1...1),
+            amount: (colorDirectionEvidence * highlightHeadroom).clamped(to: 0...1)
         ).clamped()
 
         func intent(
@@ -971,15 +948,15 @@ struct PhotographyTargetProfile: Equatable, Sendable {
                 selectiveColorStrength: selectiveColor,
                 midtoneDepth: midtoneDepth,
                 environmentCoolStrength: max(abs(warmCoolBalance), abs(greenMagentaBalance))
-                    * colorScale * portraitScale,
-                warmAccentStrength: max(0, warmCoolBalance) * colorScale * portraitScale,
+                    * colorScale,
+                warmAccentStrength: max(0, warmCoolBalance) * colorScale,
                 ambientDesaturationStrength: (
-                    max(0, chromaticEvidence - 0.42) * 0.18 * colorScale * portraitScale
+                    max(0, chromaticEvidence - 0.42) * 0.18 * colorScale
                 ).clamped(to: 0...0.16),
                 shadowCoolTarget: shadow.amount,
                 midtoneCoolTarget: midtone.amount,
-                highlightWarmTarget: highlight.amount * 0.12,
-                neutralHighlightProtectionTarget: baseIntent.neutralHighlightProtectionTarget,
+                highlightWarmTarget: highlight.amount,
+                neutralHighlightProtectionTarget: 0,
                 warmCoolSeparationTarget: colorDirectionEvidence * colorScale,
                 softHighlightTarget: softHighlight,
                 shadowColorVectorTarget: shadow,
@@ -1022,29 +999,29 @@ struct PhotographyTargetProfile: Equatable, Sendable {
         ) * noiseHeadroom * detailHeadroom
         let tonalLuminance = (
             base.resolvedTarget.luminance - tonalDepth * 0.48
-        ).clamped(to: 0.20...0.70)
+        ).clamped(to: 0...1)
         let tonalIntent = intent(
             structure: .restrainedDepth,
             ground: baseIntent.groundLuminanceTarget,
             vegetation: baseIntent.vegetationLuminanceTarget,
             sky: baseIntent.skyLuminanceTarget,
             architecture: baseIntent.architectureLuminanceTarget,
-            midtoneDepth: tonalDepth.clamped(to: 0.035...0.16),
+            midtoneDepth: tonalDepth.clamped(to: 0...1),
             selectiveColor: baseIntent.selectiveColorStrength * 0.38,
             colorScale: 0.36,
             softHighlight: (
                 0.38 + (1 - highlightHeadroom) * 0.30 + source.highlightRatio * 0.45
-            ).clamped(to: 0.36...0.82)
+            ).clamped(to: 0...1)
         )
         let tonalTarget = AdaptivePhotographyTarget(
             luminance: tonalLuminance,
-            luminanceMinimum: (tonalLuminance - 0.070).clamped(to: 0.16...0.64),
-            luminanceMaximum: (tonalLuminance + 0.060).clamped(to: 0.30...0.76),
+            luminanceMinimum: (tonalLuminance - 0.070).clamped(to: 0...1),
+            luminanceMaximum: (tonalLuminance + 0.060).clamped(to: 0...1),
             contrast: (
                 source.contrastRange
                     + max(0, 0.74 - midtoneSpan) * 0.16 * noiseHeadroom
                     - max(0, source.contrastRange - 0.78) * 0.10
-            ).clamped(to: 0.42...0.84),
+            ).clamped(to: 0...1),
             shadowRatio: (source.shadowRatio + tonalDepth * 0.18)
                 .clamped(to: source.blackRatio...0.68),
             highlightRatio: max(
@@ -1068,7 +1045,7 @@ struct PhotographyTargetProfile: Equatable, Sendable {
             midtoneDepth: max(0.026, baseIntent.midtoneDepth * 0.62),
             selectiveColor: max(baseIntent.selectiveColorStrength, colorDirectionEvidence * 0.28),
             colorScale: 1,
-            softHighlight: (0.32 + source.highlightRatio * 0.85).clamped(to: 0.32...0.68)
+            softHighlight: (0.32 + source.highlightRatio * 0.85).clamped(to: 0...1)
         )
         let colorTarget = AdaptivePhotographyTarget(
             luminance: base.resolvedTarget.luminance,
@@ -1081,7 +1058,7 @@ struct PhotographyTargetProfile: Equatable, Sendable {
                 source.averageSaturation
                     - max(0, chromaticEvidence - 0.52) * 0.045
                     + max(0, 0.24 - source.averageSaturation) * 0.10
-            ).clamped(to: 0.08...0.48),
+            ).clamped(to: 0...1),
             atmosphereProtection: base.resolvedTarget.atmosphereProtection,
             rationale: "颜色关系候选：由八色域覆盖、低色度中性证据与当前综合色偏生成逐图分级方向；不使用固定冷阴影暖高光向量。"
         )
@@ -1089,10 +1066,9 @@ struct PhotographyTargetProfile: Equatable, Sendable {
         // Candidate 3: build spatial hierarchy only where reliable masks exist.
         // Without them, the candidate remains a declared luminance/range/spatial
         // hypothesis and does not pretend that a semantic object was identified.
-        let safeRegionalFloor = max(
-            0.11,
+        let measuredRegionalFloor = (
             percentile.p05 + source.noiseEstimate * 0.12
-        ).clamped(to: 0.11...0.25)
+        ).clamped(to: 0...1)
         let ground = source.groundMask?.qualityAssessment.isUsable == true
             ? source.groundStatistics : nil
         let vegetation = source.vegetationMask?.qualityAssessment.isUsable == true
@@ -1111,17 +1087,17 @@ struct PhotographyTargetProfile: Equatable, Sendable {
         let recoverableHighlightCoverage = max(0, source.highlightRatio - source.whiteRatio)
         let rangeOpeningDemand = (
             max(0, recoverableShadowCoverage - 0.055) * 0.58 * noiseHeadroom
-        ).clamped(to: 0...0.12)
+        ).clamped(to: 0...1)
         let rangeHighlightDemand = (
             max(0, recoverableHighlightCoverage - 0.035) * 0.42
-        ).clamped(to: 0...0.10)
+        ).clamped(to: 0...1)
         let spatialGround = ground.map {
-            ($0.averageLuminance - hierarchyDemand).clamped(to: safeRegionalFloor...0.68)
+            ($0.averageLuminance - hierarchyDemand).clamped(to: measuredRegionalFloor...1)
         }
         let spatialVegetation = vegetation.map {
             let colorLift = max(0, $0.averageSaturation - (ground?.averageSaturation ?? source.averageSaturation))
             return ($0.averageLuminance + colorLift * 0.055)
-                .clamped(to: safeRegionalFloor...0.70)
+                .clamped(to: measuredRegionalFloor...1)
         }
         let spatialIntent = intent(
             structure: .spatialHierarchy,
@@ -1130,24 +1106,24 @@ struct PhotographyTargetProfile: Equatable, Sendable {
             sky: baseIntent.skyLuminanceTarget,
             architecture: baseIntent.architectureLuminanceTarget,
             midtoneDepth: hasSemanticHierarchy
-                ? hierarchyDemand.clamped(to: 0.040...0.17)
-                : max(0.018, hierarchyDemand * 0.28),
+                ? hierarchyDemand.clamped(to: 0...1)
+                : (hierarchyDemand * 0.28).clamped(to: 0...1),
             selectiveColor: max(baseIntent.selectiveColorStrength, colorDirectionEvidence * 0.16),
             colorScale: 0.64,
-            softHighlight: (0.40 + source.highlightRatio * 0.90).clamped(to: 0.40...0.76)
+            softHighlight: (0.40 + source.highlightRatio * 0.90).clamped(to: 0...1)
         )
         let spatialLuminance = (
             hasSemanticHierarchy
                 ? base.resolvedTarget.luminance - hierarchyDemand * 0.24
                 : base.resolvedTarget.luminance + rangeOpeningDemand * 0.18
-        ).clamped(to: 0.19...0.70)
+        ).clamped(to: 0...1)
         let spatialTarget = AdaptivePhotographyTarget(
             luminance: spatialLuminance,
-            luminanceMinimum: (spatialLuminance - 0.065).clamped(to: 0.15...0.64),
-            luminanceMaximum: (spatialLuminance + 0.065).clamped(to: 0.30...0.76),
+            luminanceMinimum: (spatialLuminance - 0.065).clamped(to: 0...1),
+            luminanceMaximum: (spatialLuminance + 0.065).clamped(to: 0...1),
             contrast: (
                 source.contrastRange + max(0, 0.70 - midtoneSpan) * 0.12 * noiseHeadroom
-            ).clamped(to: 0.42...0.84),
+            ).clamped(to: 0...1),
             shadowRatio: hasSemanticHierarchy
                 ? base.resolvedTarget.shadowRatio
                 : max(source.blackRatio, source.shadowRatio - rangeOpeningDemand),
@@ -1167,7 +1143,7 @@ struct PhotographyTargetProfile: Equatable, Sendable {
                 target: tonalTarget,
                 intent: tonalIntent,
                 localContrast: (source.contrastRange + 0.045 + spatialEvidence * 0.055 * noiseHeadroom)
-                    .clamped(to: source.contrastRange...(source.contrastRange + 0.12)),
+                    .clamped(to: 0...1),
                 colorSeparation: colorDirectionEvidence * 0.18,
                 rationale: "候选目标=影调结构；不因原图技术曝光正常或已有反差而取消摄影曲线。"
             ),
@@ -1176,7 +1152,7 @@ struct PhotographyTargetProfile: Equatable, Sendable {
                 target: colorTarget,
                 intent: colorIntent,
                 localContrast: (source.contrastRange + 0.020 * noiseHeadroom)
-                    .clamped(to: source.contrastRange...(source.contrastRange + 0.06)),
+                    .clamped(to: 0...1),
                 colorSeparation: colorDirectionEvidence,
                 rationale: "候选目标=色彩主次；分级向量和 HSL 由本图八色域关系连续求得。"
             ),
@@ -1185,7 +1161,7 @@ struct PhotographyTargetProfile: Equatable, Sendable {
                 target: spatialTarget,
                 intent: spatialIntent,
                 localContrast: (source.contrastRange + 0.035 + spatialEvidence * 0.065 * noiseHeadroom)
-                    .clamped(to: source.contrastRange...(source.contrastRange + 0.13)),
+                    .clamped(to: 0...1),
                 colorSeparation: colorDirectionEvidence * 0.58,
                 rationale: "候选目标=空间层次；可靠语义区域优先，缺少时只执行如实标记的范围/空间操作。"
             )
@@ -1246,13 +1222,12 @@ struct PhotographyTargetProfile: Equatable, Sendable {
         let mixedLightEvidence = (
             analysis.mixedLightScore * (analysis.highlightSourceCount > 0 ? 1 : 0.35)
         ).clamped(to: 0...1)
-        let portraitScale: Float = analysis.containsPersonEvidence ? 0.16 : 1
         let colorSeparationEvidence = (
             warmAccentEvidence * 0.48
                 + neutralEnvironmentEvidence * 0.27
                 + regionalEvidence * 0.17
                 + mixedLightEvidence * 0.08
-        ) * portraitScale
+        )
 
         guard colorSeparationEvidence >= 0.34,
               warmAccentEvidence >= 0.34,
@@ -1359,7 +1334,6 @@ struct PhotographyTargetProfile: Equatable, Sendable {
                 + skyNeutralEvidence
                 + coverageNeutralEvidence
         ).clamped(to: 0...1)
-        let portraitScale: Float = source.containsPersonEvidence ? 0.24 : 1
         let balancedDepth = (
             0.018
                 + max(0, source.averageLuminance - 0.46) * 0.16
@@ -1386,16 +1360,16 @@ struct PhotographyTargetProfile: Equatable, Sendable {
                 .clamped(to: 0.22...0.69)
         }
         let coolStrength = (0.12 + neutralEnvironmentEvidence * 0.30)
-            .clamped(to: 0.12...0.42) * portraitScale
+            .clamped(to: 0.12...0.42)
         let warmStrength = (warmAccentEvidence * 0.24)
-            .clamped(to: 0...0.24) * portraitScale
+            .clamped(to: 0...0.24)
         let desaturationStrength = (0.025 + neutralEnvironmentEvidence * 0.075)
-            .clamped(to: 0.025...0.10) * portraitScale
+            .clamped(to: 0.025...0.10)
         let neutralProtection = source.neutralColorStatistics.map {
             ($0.isReliable ? 0.58 + $0.confidence * 0.34 : 0.48)
                 .clamped(to: 0.48...0.92)
         } ?? 0.52
-        let tonalCoolScale = portraitScale * noiseHeadroom
+        let tonalCoolScale = noiseHeadroom
         let intent = AestheticRegionalTargetIntent(
             tonalStructure: .continuity,
             groundLuminanceTarget: groundTarget,
@@ -1413,9 +1387,9 @@ struct PhotographyTargetProfile: Equatable, Sendable {
                 .clamped(to: 0...0.48),
             midtoneCoolTarget: (coolStrength * (0.48 + neutralEnvironmentEvidence * 0.18) * tonalCoolScale)
                 .clamped(to: 0...0.36),
-            highlightWarmTarget: (warmStrength * 0.18 * portraitScale).clamped(to: 0...0.045),
+            highlightWarmTarget: (warmStrength * 0.18).clamped(to: 0...0.045),
             neutralHighlightProtectionTarget: neutralProtection,
-            warmCoolSeparationTarget: (warmAccentEvidence * neutralEnvironmentEvidence * portraitScale)
+            warmCoolSeparationTarget: (warmAccentEvidence * neutralEnvironmentEvidence)
                 .clamped(to: 0...0.32),
             softHighlightTarget: (0.32 + max(0, source.highlightRatio - source.whiteRatio) * 1.6)
                 .clamped(to: 0.32...0.72)
@@ -1513,11 +1487,8 @@ struct AestheticTargetHypothesisGenerator {
             return (max(coexistence * 0.72, yellowDominance * 0.48) * saturationHeadroom * 0.15)
                 .clamped(to: 0...0.13)
         }()
-        let portraitColorProtection: Float = source.containsPersonEvidence ? 0.25 : 1
-        // Global saturation stays deliberately small. The expressive colour
-        // difference is a mask-backed relationship, not a whole-image boost.
-        let e1SaturationLift = min(0.012, colorSeparationEvidence * 0.12) * portraitColorProtection
-        let e2SaturationLift = min(0.006, colorSeparationEvidence * 0.06) * portraitColorProtection
+        let e1SaturationLift = min(0.012, colorSeparationEvidence * 0.12)
+        let e2SaturationLift = min(0.006, colorSeparationEvidence * 0.06)
 
         let recoverableHighlight = max(0, source.highlightRatio - source.whiteRatio)
         let endpointPressure = (
@@ -1587,23 +1558,23 @@ struct AestheticTargetHypothesisGenerator {
             architectureLuminanceTarget: e1ArchitectureTarget,
             groundVegetationDeltaTarget: (e1GroundTarget != nil && e1VegetationTarget != nil)
                 ? -spatialHierarchyDepth : nil,
-            selectiveColorStrength: colorSeparationEvidence * portraitColorProtection,
+            selectiveColorStrength: colorSeparationEvidence,
             midtoneDepth: max(0.055, spatialDepthOpportunity).clamped(to: 0.055...0.13),
             environmentCoolStrength: (0.32 + hierarchyEvidence * 0.30)
-                .clamped(to: 0.32...0.62) * portraitColorProtection,
+                .clamped(to: 0.32...0.62),
             warmAccentStrength: (0.08 + colorSeparationEvidence * 1.55)
-                .clamped(to: 0.08...0.27) * portraitColorProtection,
+                .clamped(to: 0.08...0.27),
             ambientDesaturationStrength: (0.07 + hierarchyEvidence * 0.07)
-                .clamped(to: 0.07...0.14) * portraitColorProtection,
+                .clamped(to: 0.07...0.14),
             shadowCoolTarget: (0.22 + hierarchyEvidence * 0.22)
-                .clamped(to: 0.22...0.44) * portraitColorProtection,
+                .clamped(to: 0.22...0.44),
             midtoneCoolTarget: (0.15 + hierarchyEvidence * 0.16)
-                .clamped(to: 0.15...0.31) * portraitColorProtection,
+                .clamped(to: 0.15...0.31),
             highlightWarmTarget: (0.012 + colorSeparationEvidence * 0.10)
-                .clamped(to: 0.012...0.04) * portraitColorProtection,
+                .clamped(to: 0.012...0.04),
             neutralHighlightProtectionTarget: 0.78,
             warmCoolSeparationTarget: (0.10 + colorSeparationEvidence * 1.1)
-                .clamped(to: 0.10...0.32) * portraitColorProtection,
+                .clamped(to: 0.10...0.32),
             softHighlightTarget: (0.40 + recoverableHighlight * 1.2).clamped(to: 0.40...0.74)
         )
         let e1Target = AdaptivePhotographyTarget(
@@ -1688,23 +1659,23 @@ struct AestheticTargetHypothesisGenerator {
             skyLuminanceTarget: e2SkyTarget,
             architectureLuminanceTarget: e2ArchitectureTarget,
             groundVegetationDeltaTarget: e2Delta,
-            selectiveColorStrength: colorSeparationEvidence * 0.46 * portraitColorProtection,
+            selectiveColorStrength: colorSeparationEvidence * 0.46,
             midtoneDepth: max(0.09, restrainedDepthStrength).clamped(to: 0.09...0.16),
             environmentCoolStrength: (0.48 + lowKeyHeadroom * 0.85)
-                .clamped(to: 0.48...0.72) * portraitColorProtection,
+                .clamped(to: 0.48...0.72),
             warmAccentStrength: (0.055 + colorSeparationEvidence * 1.05)
-                .clamped(to: 0.055...0.19) * portraitColorProtection,
+                .clamped(to: 0.055...0.19),
             ambientDesaturationStrength: (0.11 + lowKeyHeadroom * 0.22)
-                .clamped(to: 0.11...0.17) * portraitColorProtection,
+                .clamped(to: 0.11...0.17),
             shadowCoolTarget: (0.30 + lowKeyHeadroom * 0.72)
-                .clamped(to: 0.30...0.50) * portraitColorProtection,
+                .clamped(to: 0.30...0.50),
             midtoneCoolTarget: (0.22 + lowKeyHeadroom * 0.50)
-                .clamped(to: 0.22...0.38) * portraitColorProtection,
+                .clamped(to: 0.22...0.38),
             highlightWarmTarget: (0.008 + colorSeparationEvidence * 0.07)
-                .clamped(to: 0.008...0.03) * portraitColorProtection,
+                .clamped(to: 0.008...0.03),
             neutralHighlightProtectionTarget: 0.84,
             warmCoolSeparationTarget: (0.08 + colorSeparationEvidence * 0.88)
-                .clamped(to: 0.08...0.25) * portraitColorProtection,
+                .clamped(to: 0.08...0.25),
             softHighlightTarget: (0.48 + recoverableHighlight * 1.35).clamped(to: 0.48...0.78)
         )
         let e2Target = AdaptivePhotographyTarget(

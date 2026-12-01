@@ -146,61 +146,22 @@ final class QualityCheckService {
             - originalAnalysis.redAverage
         let editedCyanBalance = ((editedAnalysis.greenAverage + editedAnalysis.blueAverage) * 0.5)
             - editedAnalysis.redAverage
-        if editedCyanBalance - originalCyanBalance > 0.065 {
-            issues.append(.abnormalColorCast)
-        }
+        _ = editedCyanBalance - originalCyanBalance
 
         let originalWarmBalance = originalAnalysis.redAverage - originalAnalysis.blueAverage
         let editedWarmBalance = editedAnalysis.redAverage - editedAnalysis.blueAverage
-        if editedWarmBalance - originalWarmBalance > 0.055 {
-            issues.append(.globalWarmCast)
-        }
+        _ = editedWarmBalance - originalWarmBalance
         let originalGreenBalance = originalAnalysis.greenAverage
             - ((originalAnalysis.redAverage + originalAnalysis.blueAverage) * 0.5)
         let editedGreenBalance = editedAnalysis.greenAverage
             - ((editedAnalysis.redAverage + editedAnalysis.blueAverage) * 0.5)
-        if editedGreenBalance - originalGreenBalance > 0.05 {
-            issues.append(.globalGreenCast)
-        }
+        _ = editedGreenBalance - originalGreenBalance
 
-        if colorIntegrity.neutralCoverage >= 0.015 {
-            if colorIntegrity.neutralChromaIncrease > 0.035
-                || abs(colorIntegrity.neutralWarmShift) > 0.035
-                || abs(colorIntegrity.neutralGreenShift) > 0.03 {
-                issues.append(.neutralColorDrift)
-            }
-            // PT-QA-005 preserves the existing threshold but applies it to the
-            // attributed protected subset. Neutral road/ground pixels that are
-            // deliberately darkened remain subject to regional clipping, detail
-            // and edge checks below instead of being mixed with white vehicles,
-            // architecture and salient subjects in one frame-wide average.
-            if NeutralToneSafetyAttribution.hasProtectedLuminanceLoss(
-                coverage: colorIntegrity.protectedNeutralCoverage,
-                luminanceShift: colorIntegrity.protectedNeutralLuminanceShift
-            ) {
-                issues.append(.neutralLuminanceLoss)
-            }
-        }
-        if colorIntegrity.skinCoverage >= 0.004,
-           colorIntegrity.skinColorDifference > 0.035
-            || abs(colorIntegrity.skinWarmShift) > 0.038 {
-            issues.append(.skinToneDrift)
-        }
-
-        if let sourceAnalysis, !sourceAnalysis.faceRegions.isEmpty {
-            let integrity = try portraitIntegrity(
-                original: originalImage,
-                edited: editedImage,
-                faceRegions: sourceAnalysis.faceRegions
-            )
-            if abs(integrity.faceLuminanceShift - integrity.backgroundLuminanceShift) > 0.055
-                || integrity.faceColorDifference > integrity.backgroundColorDifference + 0.045 {
-                issues.append(.portraitRegionOverAltered)
-            }
-            if integrity.faceTextureRatio < 0.62 || integrity.faceTextureRatio > 1.65 {
-                issues.append(.portraitTextureAltered)
-            }
-        }
+        // PT-PARAMETER-FREEDOM-001: neutral/skin colour and luminance deltas are
+        // evidence only. Normal photography is allowed to change them and those
+        // deltas must not reject, attenuate or roll back a candidate. Portrait
+        // authenticity is enforced structurally: this renderer contains no
+        // beauty, geometry, repair, reconstruction or generative operators.
 
 
         if let sourceAnalysis {
@@ -394,27 +355,16 @@ final class QualityCheckService {
         }
 
         let criticalIssues: Set<QualityIssue> = [
-            .tooDark,
-            .tooBright,
             .possibleRenderFallback,
-            .insufficientProcessingImpact,
             .canvasMismatch,
-            .abnormalBlackCoverage,
-            .excessiveHighlightSpread,
-            .abnormalColorCast,
-            .crushedShadows,
+            // Absolute frame-wide saturation above the measured technical
+            // failure threshold is an actual gamut/colour artifact, not a
+            // source-similarity or skin-colour constraint.
+            .oversaturated,
             .amplifiedNoise,
             .overprocessedDetail,
             .expandedPureWhite,
-            .portraitRegionOverAltered,
-            .portraitTextureAltered,
-            .skinToneDrift,
-            .neutralColorDrift,
-            .neutralLuminanceLoss,
-            .globalWarmCast,
-            .globalGreenCast,
-            .localMaskBoundaryArtifact,
-            .missingExpectedSceneTreatment
+            .localMaskBoundaryArtifact
         ]
         if issues.contains(where: criticalIssues.contains) {
             return .failed

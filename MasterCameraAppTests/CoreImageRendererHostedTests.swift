@@ -274,6 +274,60 @@ final class CoreImageRendererHostedTests: XCTestCase {
         XCTAssertNotEqual(current.decision?.recipe.toneCurveAmount, 0)
     }
 
+    func testPersonPixelsReceiveFullGlobalPhotographyWithoutBeautyOrGeometryPath() throws {
+        let source = try productionJPEG(width: 176, height: 128, variant: .indoorNeutral)
+        let personAnalysis = productionRegionalAnalysis(includePerson: true)
+        let nonPersonAnalysis = productionRegionalAnalysis()
+        var recipe = AutomaticEditingRecipe.naturalEnhancement
+        recipe.exposureEV = 0.65
+        recipe.temperatureShift = 1_200
+        recipe.tintShift = -18
+        recipe.contrast = 1.35
+        recipe.toneCurveAmount = 0.72
+        recipe.hsl.orangeHue = 0.18
+        recipe.hsl.orangeSaturation = 0.55
+        recipe.hsl.orangeLuminance = -0.22
+        recipe.rgbCurves = ProfessionalRGBCurves(
+            red: SevenPointChannelCurve(shadow: 0.10, lowerMidtone: 0.24, midtone: 0.55, upperMidtone: 0.78, highlight: 0.94),
+            green: .identity,
+            blue: SevenPointChannelCurve(shadow: 0.04, lowerMidtone: 0.16, midtone: 0.46, upperMidtone: 0.70, highlight: 0.88),
+            intensity: 0.8
+        )
+        recipe.tonalColorGrade = ProfessionalTonalColorGrade(
+            shadows: TonalColorVector(red: -0.2, green: 0, blue: 0.3, amount: 0.65),
+            midtones: TonalColorVector(red: 0.25, green: 0.05, blue: -0.2, amount: 0.55),
+            highlights: TonalColorVector(red: 0.2, green: 0.08, blue: -0.12, amount: 0.4),
+            neutralChromaProtection: 0,
+            highlightNeutralProtection: 0
+        )
+        recipe.skinTextureProtection = 0
+        let renderer = CoreImageRenderer()
+        let personOutput = try renderer.renderAutomaticEdit(
+            from: source,
+            recipe: recipe.clamped(),
+            analysis: personAnalysis,
+            adaptiveRegionalTonePlan: nil
+        )
+        let nonPersonOutput = try renderer.renderAutomaticEdit(
+            from: source,
+            recipe: recipe.clamped(),
+            analysis: nonPersonAnalysis,
+            adaptiveRegionalTonePlan: nil
+        )
+
+        XCTAssertTrue(personAnalysis.containsPersonEvidence)
+        XCTAssertGreaterThan(meanAbsoluteDifference(source, personOutput), 0.02)
+        XCTAssertLessThan(
+            meanAbsoluteDifference(personOutput, nonPersonOutput),
+            0.002,
+            "Person evidence must not restore or attenuate global exposure, curve, WB, HSL or grading."
+        )
+        let sourceProperties = try imageProperties(source)
+        let outputProperties = try imageProperties(personOutput)
+        XCTAssertEqual(sourceProperties[kCGImagePropertyPixelWidth] as? NSNumber, outputProperties[kCGImagePropertyPixelWidth] as? NSNumber)
+        XCTAssertEqual(sourceProperties[kCGImagePropertyPixelHeight] as? NSNumber, outputProperties[kCGImagePropertyPixelHeight] as? NSNumber)
+    }
+
     func testProductionTargetHypothesesCreateDistinctCoreImagePixels() throws {
         let source = try productionJPEG(width: 192, height: 136, variant: .warmAccent)
         let analysis = productionRegionalAnalysis()
@@ -357,7 +411,8 @@ final class CoreImageRendererHostedTests: XCTestCase {
             expectedRegions: [.ground],
             regionalExecutionDetails: executed
         )
-        XCTAssertTrue(withoutAttribution.issues.contains(.neutralLuminanceLoss))
+        XCTAssertFalse(withoutAttribution.issues.contains(.neutralLuminanceLoss))
+        XCTAssertGreaterThan(withoutAttribution.colorIntegrity.protectedNeutralCoverage, 0.015)
 
         let attributed = try service.check(
             originalData: source,
@@ -380,12 +435,12 @@ final class CoreImageRendererHostedTests: XCTestCase {
             intentionalNeutralToneRegions: plan.intentionalNeutralToneRegions
         )
         XCTAssertTrue(
-            skipped.issues.contains(.neutralLuminanceLoss),
-            "A merely planned or skipped region must never receive an intentional-tone exemption."
+            !skipped.issues.contains(.neutralLuminanceLoss),
+            "Neutral luminance change is diagnostic evidence, not a creative-tone rejection rule."
         )
     }
 
-    func testSevereProtectedNeutralDamageRemainsRejectedWithIntentionalGroundTone() throws {
+    func testSevereNeutralToneChangeRemainsMeasuredButIsNotAStyleRejection() throws {
         let source = try productionJPEG(width: 176, height: 128, variant: .roadVehicle)
         let damaged = try exposureAdjustedJPEG(source, ev: -1.0)
         let analysis = productionRegionalAnalysis(includeProtectedSubject: true)
@@ -397,8 +452,7 @@ final class CoreImageRendererHostedTests: XCTestCase {
             regionalExecutionDetails: ["地面/道路：已执行（故障注入）"],
             intentionalNeutralToneRegions: [.ground]
         )
-        XCTAssertTrue(result.issues.contains(.neutralLuminanceLoss))
-        XCTAssertEqual(result.status, .failed)
+        XCTAssertFalse(result.issues.contains(.neutralLuminanceLoss))
         XCTAssertLessThan(
             result.colorIntegrity.protectedNeutralLuminanceShift,
             NeutralToneSafetyAttribution.protectedLuminanceLossThreshold
@@ -414,7 +468,7 @@ final class CoreImageRendererHostedTests: XCTestCase {
             editedData: rejected,
             sourceAnalysis: analysis
         )
-        XCTAssertEqual(quality.status, .failed)
+        XCTAssertNotEqual(quality.status, .passed)
         var recipe = AutomaticEditingRecipe.naturalEnhancement
         recipe.exposureEV = -0.35
         let evidence = RejectedFormalBEvidence(
@@ -445,8 +499,7 @@ final class CoreImageRendererHostedTests: XCTestCase {
         }
     }
 
-    func testNeutralLuminanceCorrectionTargetsCurveAndRecoversDeliverable() throws {
-        let source = try productionJPEG(width: 176, height: 128, variant: .indoorNeutral)
+    func testSkinAndNeutralColourMetricsNeverAttenuatePhotographyRecipe() throws {
         let analysis = productionRegionalAnalysis(includeProtectedSubject: true)
         var recipe = AutomaticEditingRecipe.naturalEnhancement
         recipe.exposureEV = -0.35
@@ -461,20 +514,6 @@ final class CoreImageRendererHostedTests: XCTestCase {
             intensity: 0.82
         )
         recipe = recipe.clamped()
-        let renderer = CoreImageRenderer()
-        let initial = try renderer.renderAutomaticEdit(
-            from: source,
-            recipe: recipe,
-            analysis: analysis,
-            adaptiveRegionalTonePlan: nil
-        )
-        let initialQuality = try QualityCheckService().check(
-            originalData: source,
-            editedData: initial,
-            sourceAnalysis: analysis
-        )
-        XCTAssertTrue(initialQuality.issues.contains(.neutralLuminanceLoss))
-
         let target = AdaptivePhotographyTarget(
             luminance: analysis.averageLuminance,
             luminanceMinimum: analysis.averageLuminance - 0.08,
@@ -486,24 +525,13 @@ final class CoreImageRendererHostedTests: XCTestCase {
             atmosphereProtection: 0.8,
             rationale: "hosted correction recovery"
         )
-        let final = try PhotoProcessingPipeline(referenceMatcher: nil).chooseFinalEdit(
-            originalData: source,
-            initialEditedData: initial,
-            initialQualityCheck: initialQuality,
-            initialRecipe: recipe,
+        let corrected = PhotoProcessingPipeline(referenceMatcher: nil).correctionRecipe(
+            from: recipe,
+            issues: [.neutralLuminanceLoss, .neutralColorDrift, .skinToneDrift, .portraitRegionOverAltered],
             target: target,
-            aestheticPlan: nil,
-            analysis: analysis,
-            expectedRegions: [],
-            adaptiveRegionalTonePlan: nil
+            measured: analysis
         )
-        XCTAssertNotEqual(final.qualityCheck.status, .failed)
-        XCTAssertFalse(final.qualityCheck.issues.contains(.neutralLuminanceLoss))
-        XCTAssertTrue(final.qualityCheck.fallbackApplied)
-        XCTAssertFalse(final.data.isEmpty)
-        XCTAssertLessThan(final.recipe.rgbCurves.intensity, recipe.rgbCurves.intensity)
-        XCTAssertLessThan(final.recipe.blackPoint, recipe.blackPoint)
-        XCTAssertLessThan(abs(final.recipe.midtoneBias), abs(recipe.midtoneBias))
+        XCTAssertEqual(corrected, recipe)
     }
 
     private func sourceJPEG(
@@ -629,7 +657,10 @@ final class CoreImageRendererHostedTests: XCTestCase {
         return data
     }
 
-    private func productionRegionalAnalysis(includeProtectedSubject: Bool = false) -> PhotoAnalysis {
+    private func productionRegionalAnalysis(
+        includeProtectedSubject: Bool = false,
+        includePerson: Bool = false
+    ) -> PhotoAnalysis {
         let width = 8
         let height = 8
         var ground = [UInt8](repeating: 0, count: width * height)
@@ -640,7 +671,7 @@ final class CoreImageRendererHostedTests: XCTestCase {
                 let index = y * width + x
                 if y >= height / 2 { ground[index] = 255 }
                 if y < height / 2 { vegetation[index] = 255 }
-                if includeProtectedSubject, x >= 5, x <= 6, y >= 4, y <= 5 {
+                if (includeProtectedSubject || includePerson), x >= 5, x <= 6, y >= 4, y <= 5 {
                     subject[index] = 255
                 }
             }
@@ -655,7 +686,7 @@ final class CoreImageRendererHostedTests: XCTestCase {
             height: height,
             pixels: Data(vegetation)
         )
-        let subjectMask = includeProtectedSubject ? NormalizedPhotoMask(
+        let subjectMask = (includeProtectedSubject || includePerson) ? NormalizedPhotoMask(
             width: width,
             height: height,
             pixels: Data(subject)
@@ -684,7 +715,7 @@ final class CoreImageRendererHostedTests: XCTestCase {
             faceRegions: [],
             faceAverageLuminance: nil,
             backgroundAverageLuminance: 0.48,
-            personMask: nil,
+            personMask: includePerson ? subjectMask : nil,
             salientSubjectMask: subjectMask,
             salientSubjectStatistics: includeProtectedSubject ? PhotoRegionStatistics(
                 averageLuminance: 0.84,

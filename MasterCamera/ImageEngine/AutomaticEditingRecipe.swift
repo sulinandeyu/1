@@ -97,10 +97,10 @@ struct TonalColorVector: Equatable, Sendable {
 
     func clamped() -> TonalColorVector {
         TonalColorVector(
-            red: red.clamped(to: -0.12...0.12),
-            green: green.clamped(to: -0.12...0.12),
-            blue: blue.clamped(to: -0.12...0.12),
-            amount: amount.clamped(to: 0...1)
+            red: red.finite(or: 0).clamped(to: -1...1),
+            green: green.finite(or: 0).clamped(to: -1...1),
+            blue: blue.finite(or: 0).clamped(to: -1...1),
+            amount: amount.finite(or: 0).clamped(to: 0...1)
         )
     }
 
@@ -183,66 +183,41 @@ struct ProfessionalHSLAdjustment: Equatable, Sendable {
 
     func clamped() -> ProfessionalHSLAdjustment {
         ProfessionalHSLAdjustment(
-            redHue: redHue.clamped(to: -0.03...0.03),
-            redSaturation: redSaturation.clamped(to: -0.18...0.18),
-            redLuminance: redLuminance.clamped(to: -0.08...0.08),
-            orangeHue: orangeHue.clamped(to: -0.025...0.025),
-            orangeSaturation: orangeSaturation.clamped(to: -0.18...0.18),
-            orangeLuminance: orangeLuminance.clamped(to: -0.08...0.08),
-            yellowHue: yellowHue.clamped(to: -0.025...0.025),
-            yellowSaturation: yellowSaturation.clamped(to: -0.18...0.18),
-            yellowLuminance: yellowLuminance.clamped(to: -0.08...0.08),
-            greenHue: greenHue.clamped(to: -0.03...0.03),
-            greenSaturation: greenSaturation.clamped(to: -0.2...0.2),
-            greenLuminance: greenLuminance.clamped(to: -0.08...0.08),
-            cyanHue: cyanHue.clamped(to: -0.03...0.03),
-            cyanSaturation: cyanSaturation.clamped(to: -0.2...0.16),
-            cyanLuminance: cyanLuminance.clamped(to: -0.08...0.08),
-            blueHue: blueHue.clamped(to: -0.03...0.03),
-            blueSaturation: blueSaturation.clamped(to: -0.2...0.16),
-            blueLuminance: blueLuminance.clamped(to: -0.08...0.08),
-            purpleHue: purpleHue.clamped(to: -0.03...0.03),
-            purpleSaturation: purpleSaturation.clamped(to: -0.2...0.18),
-            purpleLuminance: purpleLuminance.clamped(to: -0.08...0.08),
-            magentaHue: magentaHue.clamped(to: -0.03...0.03),
-            magentaSaturation: magentaSaturation.clamped(to: -0.2...0.18),
-            magentaLuminance: magentaLuminance.clamped(to: -0.08...0.08),
+            // Complete non-redundant HSL mathematical domains. These are not
+            // photographic-strength limits.
+            redHue: redHue.finite(or: 0).clamped(to: -0.5...0.5),
+            redSaturation: redSaturation.finite(or: 0).clamped(to: -1...1),
+            redLuminance: redLuminance.finite(or: 0).clamped(to: -1...1),
+            orangeHue: orangeHue.finite(or: 0).clamped(to: -0.5...0.5),
+            orangeSaturation: orangeSaturation.finite(or: 0).clamped(to: -1...1),
+            orangeLuminance: orangeLuminance.finite(or: 0).clamped(to: -1...1),
+            yellowHue: yellowHue.finite(or: 0).clamped(to: -0.5...0.5),
+            yellowSaturation: yellowSaturation.finite(or: 0).clamped(to: -1...1),
+            yellowLuminance: yellowLuminance.finite(or: 0).clamped(to: -1...1),
+            greenHue: greenHue.finite(or: 0).clamped(to: -0.5...0.5),
+            greenSaturation: greenSaturation.finite(or: 0).clamped(to: -1...1),
+            greenLuminance: greenLuminance.finite(or: 0).clamped(to: -1...1),
+            cyanHue: cyanHue.finite(or: 0).clamped(to: -0.5...0.5),
+            cyanSaturation: cyanSaturation.finite(or: 0).clamped(to: -1...1),
+            cyanLuminance: cyanLuminance.finite(or: 0).clamped(to: -1...1),
+            blueHue: blueHue.finite(or: 0).clamped(to: -0.5...0.5),
+            blueSaturation: blueSaturation.finite(or: 0).clamped(to: -1...1),
+            blueLuminance: blueLuminance.finite(or: 0).clamped(to: -1...1),
+            purpleHue: purpleHue.finite(or: 0).clamped(to: -0.5...0.5),
+            purpleSaturation: purpleSaturation.finite(or: 0).clamped(to: -1...1),
+            purpleLuminance: purpleLuminance.finite(or: 0).clamped(to: -1...1),
+            magentaHue: magentaHue.finite(or: 0).clamped(to: -0.5...0.5),
+            magentaSaturation: magentaSaturation.finite(or: 0).clamped(to: -1...1),
+            magentaLuminance: magentaLuminance.finite(or: 0).clamped(to: -1...1),
             mathMode: mathMode
         )
     }
 
-    /// Wider limits used only by the inverse-solver renderer verification path.
-    /// Production recipes continue to use `clamped()` above.  Keeping this
-    /// boundary separate prevents an A/T fitting experiment from silently
-    /// becoming the normal camera safety envelope.
+    /// Diagnostic and production rendering share the same mathematical domain.
+    /// Isolation is provided by call path and data provenance, not by weakening
+    /// the production renderer.
     func diagnosticRendererClamped() -> ProfessionalHSLAdjustment {
-        ProfessionalHSLAdjustment(
-            redHue: redHue.clamped(to: -0.08...0.08),
-            redSaturation: redSaturation.clamped(to: -0.35...0.35),
-            redLuminance: redLuminance.clamped(to: -0.25...0.25),
-            orangeHue: orangeHue.clamped(to: -0.08...0.08),
-            orangeSaturation: orangeSaturation.clamped(to: -0.35...0.35),
-            orangeLuminance: orangeLuminance.clamped(to: -0.25...0.25),
-            yellowHue: yellowHue.clamped(to: -0.08...0.08),
-            yellowSaturation: yellowSaturation.clamped(to: -0.35...0.35),
-            yellowLuminance: yellowLuminance.clamped(to: -0.25...0.25),
-            greenHue: greenHue.clamped(to: -0.08...0.08),
-            greenSaturation: greenSaturation.clamped(to: -0.35...0.35),
-            greenLuminance: greenLuminance.clamped(to: -0.25...0.25),
-            cyanHue: cyanHue.clamped(to: -0.08...0.08),
-            cyanSaturation: cyanSaturation.clamped(to: -0.35...0.35),
-            cyanLuminance: cyanLuminance.clamped(to: -0.25...0.25),
-            blueHue: blueHue.clamped(to: -0.08...0.08),
-            blueSaturation: blueSaturation.clamped(to: -0.35...0.35),
-            blueLuminance: blueLuminance.clamped(to: -0.25...0.25),
-            purpleHue: purpleHue.clamped(to: -0.08...0.08),
-            purpleSaturation: purpleSaturation.clamped(to: -0.35...0.35),
-            purpleLuminance: purpleLuminance.clamped(to: -0.25...0.25),
-            magentaHue: magentaHue.clamped(to: -0.08...0.08),
-            magentaSaturation: magentaSaturation.clamped(to: -0.35...0.35),
-            magentaLuminance: magentaLuminance.clamped(to: -0.25...0.25),
-            mathMode: mathMode
-        )
+        clamped()
     }
 }
 
@@ -480,29 +455,24 @@ struct RegionalPixelAdjustment: Equatable, Sendable {
             return nil
         }
 
-        let regionalResponse = min(
-            1.18,
-            max(
-                0.72,
-                0.72 + (recipe.luminanceMaskStrength * 0.42) + (recipe.localContrastAmount * 1.5)
-            )
-        )
-        let exposureLimit: ClosedRange<Float> = region == .subject ? -0.16...0.16 : -0.14...0.14
-        let clarityLimit: Float = region == .subject ? 0.09 : 0.075
-        let contrastLimit: Float = region == .subject ? 0.095 : 0.075
+        // PT-PARAMETER-FREEDOM-001: mask confidence controls whether a local
+        // operation is eligible and is retained as execution evidence.  It must
+        // not silently rescale a parameter that has already been solved from the
+        // current image.  The final clamp below is the renderer's mathematical
+        // domain, not an aesthetic-strength ceiling.
         let scaled = RegionalPixelAdjustment(
             region: region,
-            exposureEV: (exposureEV * resolvedConfidence * regionalResponse).clamped(to: exposureLimit),
-            highlightAmount: max(0.65, 1 - ((1 - highlightAmount) * resolvedConfidence * regionalResponse)),
-            shadowAmount: min(0.2, shadowAmount * resolvedConfidence * regionalResponse),
-            contrast: 1 + min(contrastLimit, (contrast - 1) * resolvedConfidence * regionalResponse),
-            saturation: 1 + ((saturation - 1) * resolvedConfidence),
-            temperatureShift: temperatureShift * resolvedConfidence,
-            clarity: min(clarityLimit, clarity * resolvedConfidence * regionalResponse),
+            exposureEV: exposureEV,
+            highlightAmount: highlightAmount,
+            shadowAmount: shadowAmount,
+            contrast: contrast,
+            saturation: saturation,
+            temperatureShift: temperatureShift,
+            clarity: clarity,
             confidence: resolvedConfidence,
             reason: reason,
             fallback: "蒙版或置信度不足时跳过该区域，仅保留全局实测影调处理。"
-        )
+        ).diagnosticClamped()
         return scaled.isActive ? scaled : nil
     }
 
@@ -694,30 +664,26 @@ struct AutomaticEditingRecipe: Equatable, Sendable {
 
     func clamped() -> AutomaticEditingRecipe {
         AutomaticEditingRecipe(
-            exposureEV: exposureEV.clamped(to: -0.35...0.35),
-            highlightAmount: highlightAmount.clamped(to: 0.32...1.0),
-            shadowAmount: shadowAmount.clamped(to: 0.0...0.68),
-            brightness: brightness.clamped(to: -0.06...0.06),
-            contrast: contrast.clamped(to: 0.96...1.14),
-            blackPoint: blackPoint.clamped(to: 0.0...0.035),
+            // PT-PARAMETER-FREEDOM-001: renderer/numerical domains only.
+            exposureEV: exposureEV.finite(or: 0).clamped(to: -10...10),
+            highlightAmount: highlightAmount.finite(or: 1).clamped(to: 0...1),
+            shadowAmount: shadowAmount.finite(or: 0).clamped(to: -1...1),
+            brightness: brightness.finite(or: 0).clamped(to: -1...1),
+            contrast: contrast.finite(or: 1).clamped(to: 0...4),
+            blackPoint: blackPoint.finite(or: 0).clamped(to: 0...0.999),
             cinematicIntensity: cinematicIntensity,
             cinematicToneStyle: cinematicToneStyle,
             shadowRollOff: shadowRollOff.clamped(to: 0.0...1.0),
-            lowerMidtoneLift: lowerMidtoneLift.clamped(to: -0.08...0.12),
-            midtoneBias: midtoneBias.clamped(to: -0.08...0.08),
-            upperMidtoneSeparation: upperMidtoneSeparation.clamped(to: -0.06...0.1),
+            lowerMidtoneLift: lowerMidtoneLift.finite(or: 0).clamped(to: -1...1),
+            midtoneBias: midtoneBias.finite(or: 0).clamped(to: -1...1),
+            upperMidtoneSeparation: upperMidtoneSeparation.finite(or: 0).clamped(to: -1...1),
             highlightRollOff: highlightRollOff.clamped(to: 0.0...1.0),
-            whitePoint: whitePoint.clamped(to: 0.88...1.0),
-            localContrastAmount: localContrastAmount.clamped(to: 0.0...0.28),
-            // PT-AUTOCOLOR-002: keep a technical floor, but do not erase a
-            // measured colour-safety correction.  The former 0.96 floor
-            // turned every requested 0.72...0.95 desaturation back into a
-            // near-neutral micro edit, so a rendered oversaturation or colour
-            // cast could not be corrected on the second pass.
-            saturation: saturation.clamped(to: 0.72...1.08),
-            vibrance: vibrance.clamped(to: 0.0...0.32),
-            temperatureShift: temperatureShift.clamped(to: -600.0...600.0),
-            tintShift: tintShift.clamped(to: -15.0...15.0),
+            whitePoint: whitePoint.finite(or: 1).clamped(to: 0...1),
+            localContrastAmount: localContrastAmount.finite(or: 0).clamped(to: 0...1),
+            saturation: saturation.finite(or: 1).clamped(to: 0...2),
+            vibrance: vibrance.finite(or: 0).clamped(to: -1...1),
+            temperatureShift: max(-6_499, temperatureShift.finite(or: 0)),
+            tintShift: tintShift.finite(or: 0),
             toneCurveAmount: toneCurveAmount.clamped(to: 0.0...1.0),
             toneCurveStyle: toneCurveStyle,
             shadowCoolAmount: shadowCoolAmount.clamped(to: 0.0...1.0),
@@ -725,26 +691,26 @@ struct AutomaticEditingRecipe: Equatable, Sendable {
             midtoneWarmAmount: midtoneWarmAmount.clamped(to: 0.0...1.0),
             highlightWarmAmount: highlightWarmAmount.clamped(to: 0.0...1.0),
             colorGradeIntensity: colorGradeIntensity.clamped(to: 0.0...1.0),
-            colorContrast: colorContrast.clamped(to: 0.0...0.5),
+            colorContrast: colorContrast.finite(or: 0).clamped(to: -1...1),
             cinematicColorGradeMode: cinematicColorGradeMode,
             neutralHighlightProtection: neutralHighlightProtection.clamped(to: 0.0...1.0),
-            noiseReductionAmount: noiseReductionAmount.clamped(to: 0.0...0.06),
-            sharpeningAmount: sharpeningAmount.clamped(to: 0.0...0.22),
-            skinTextureProtection: skinTextureProtection.clamped(to: 0.0...0.8),
-            vignetteIntensity: vignetteIntensity.clamped(to: 0.0...0.35),
-            subjectExposureEV: subjectExposureEV.clamped(to: 0.0...0.3),
-            faceExposureEV: faceExposureEV.clamped(to: 0.0...0.42),
-            skyExposureEV: skyExposureEV.clamped(to: -0.2...0.08),
-            skyHighlightAmount: skyHighlightAmount.clamped(to: 0.4...1.0),
-            skySaturation: skySaturation.clamped(to: 0.96...1.08),
-            grainAmount: grainAmount.clamped(to: 0.0...0.12),
-            bloomIntensity: bloomIntensity.clamped(to: 0.0...0.025),
-            halationIntensity: halationIntensity.clamped(to: 0.0...0.012),
-            highlightGlowThreshold: highlightGlowThreshold.clamped(to: 0.84...0.98),
-            backgroundSeparation: backgroundSeparation.clamped(to: 0.0...0.18),
+            noiseReductionAmount: noiseReductionAmount.finite(or: 0).clamped(to: 0...0.1),
+            sharpeningAmount: sharpeningAmount.finite(or: 0).clamped(to: 0...2),
+            skinTextureProtection: skinTextureProtection.finite(or: 0).clamped(to: 0...1),
+            vignetteIntensity: vignetteIntensity.finite(or: 0).clamped(to: 0...1),
+            subjectExposureEV: subjectExposureEV.finite(or: 0).clamped(to: -10...10),
+            faceExposureEV: faceExposureEV.finite(or: 0).clamped(to: -10...10),
+            skyExposureEV: skyExposureEV.finite(or: 0).clamped(to: -10...10),
+            skyHighlightAmount: skyHighlightAmount.finite(or: 1).clamped(to: 0...1),
+            skySaturation: skySaturation.finite(or: 1).clamped(to: 0...2),
+            grainAmount: grainAmount.finite(or: 0).clamped(to: 0...1),
+            bloomIntensity: bloomIntensity.finite(or: 0).clamped(to: 0...1),
+            halationIntensity: halationIntensity.finite(or: 0).clamped(to: 0...1),
+            highlightGlowThreshold: highlightGlowThreshold.finite(or: 1).clamped(to: 0...1),
+            backgroundSeparation: backgroundSeparation.finite(or: 0).clamped(to: 0...1),
             hsl: hsl.clamped(),
-            shadowZoneExposureEV: shadowZoneExposureEV.clamped(to: 0.0...0.22),
-            highlightZoneExposureEV: highlightZoneExposureEV.clamped(to: -0.24...0.0),
+            shadowZoneExposureEV: shadowZoneExposureEV.finite(or: 0).clamped(to: -10...10),
+            highlightZoneExposureEV: highlightZoneExposureEV.finite(or: 0).clamped(to: -10...10),
             luminanceMaskStrength: luminanceMaskStrength.clamped(to: 0.0...1.0),
             rgbCurves: rgbCurves.clamped(),
             tonalColorGrade: tonalColorGrade.clamped()
@@ -916,26 +882,26 @@ struct ManualRegionalToneAdjustment: Equatable, Sendable {
     var luminanceFeather: Float = 0.08
 
     func diagnosticClamped() -> ManualRegionalToneAdjustment {
-        let lower = luminanceLowerBound.clamped(to: 0...0.92)
-        let upper = max(lower + 0.04, luminanceUpperBound.clamped(to: 0.08...1))
+        let lower = luminanceLowerBound.finite(or: 0).clamped(to: 0...1)
+        let upper = max(lower, luminanceUpperBound.finite(or: 1).clamped(to: 0...1))
         return ManualRegionalToneAdjustment(
             region: region,
-            exposureEV: exposureEV.clamped(to: -1...0.5),
-            highlightAmount: highlightAmount.clamped(to: 0.2...1),
-            shadowAmount: shadowAmount.clamped(to: 0...0.55),
-            blackPoint: blackPoint.clamped(to: 0...0.08),
-            shadowRollOff: shadowRollOff.clamped(to: -0.12...0.35),
-            lowerMidtoneLift: lowerMidtoneLift.clamped(to: -0.24...0.2),
-            midtoneBias: midtoneBias.clamped(to: -0.28...0.2),
-            upperMidtoneSeparation: upperMidtoneSeparation.clamped(to: -0.2...0.2),
-            highlightRollOff: highlightRollOff.clamped(to: 0...0.55),
-            whitePoint: whitePoint.clamped(to: 0.72...1),
-            contrast: contrast.clamped(to: 0.8...1.3),
-            saturation: saturation.clamped(to: 0.7...1.3),
+            exposureEV: exposureEV.finite(or: 0).clamped(to: -10...10),
+            highlightAmount: highlightAmount.finite(or: 1).clamped(to: 0...1),
+            shadowAmount: shadowAmount.finite(or: 0).clamped(to: -1...1),
+            blackPoint: blackPoint.finite(or: 0).clamped(to: 0...0.999),
+            shadowRollOff: shadowRollOff.finite(or: 0).clamped(to: -1...1),
+            lowerMidtoneLift: lowerMidtoneLift.finite(or: 0).clamped(to: -1...1),
+            midtoneBias: midtoneBias.finite(or: 0).clamped(to: -1...1),
+            upperMidtoneSeparation: upperMidtoneSeparation.finite(or: 0).clamped(to: -1...1),
+            highlightRollOff: highlightRollOff.finite(or: 0).clamped(to: -1...1),
+            whitePoint: whitePoint.finite(or: 1).clamped(to: 0...1),
+            contrast: contrast.finite(or: 1).clamped(to: 0...4),
+            saturation: saturation.finite(or: 1).clamped(to: 0...2),
             hsl: hsl.diagnosticRendererClamped(),
             luminanceLowerBound: lower,
-            luminanceUpperBound: min(1, upper),
-            luminanceFeather: luminanceFeather.clamped(to: 0.02...0.24)
+            luminanceUpperBound: upper,
+            luminanceFeather: luminanceFeather.finite(or: 0.08).clamped(to: 0.001...1)
         )
     }
 
@@ -1104,6 +1070,8 @@ struct ManualPhotographyParameters: Equatable, Sendable {
         localMaskBoundaryArtifact: Bool
     ) -> ManualPhotographyParameters {
         var corrected = self
+        _ = neutralLuminanceShift
+        _ = neutralColorDrift
         if tooHarsh || crushedShadows || abnormalBlackCoverage {
             corrected.cinematicIntensity = .standard
             corrected.contrast = 1 + (contrast - 1) * 0.56
@@ -1112,22 +1080,6 @@ struct ManualPhotographyParameters: Equatable, Sendable {
             corrected.shadowRollOff = max(shadowRollOff, 0.045)
             corrected.shadowAmount = max(shadowAmount, 0.055)
         }
-        if let neutralLuminanceShift, neutralLuminanceShift < -0.055 {
-            let requiredRecovery = -0.055 - neutralLuminanceShift
-            corrected.exposureEV += min(0.26, requiredRecovery * 1.35)
-            corrected.brightness += min(0.025, requiredRecovery * 0.18)
-            corrected.saturation = 1 + (saturation - 1) * 0.62
-        }
-        if neutralColorDrift {
-            corrected.saturation = 1 + (corrected.saturation - 1) * 0.65
-            corrected.temperatureShift *= 0.5
-            corrected.tintShift *= 0.5
-            corrected.rgbCurves.intensity *= 0.72
-            corrected.tonalColorGrade.shadows.amount *= 0.62
-            corrected.tonalColorGrade.midtones.amount *= 0.62
-            corrected.tonalColorGrade.highlights.amount *= 0.55
-        }
-
         let boundaryScale: Float = localMaskBoundaryArtifact ? 0.68 : 0.78
         corrected.regionalToneAdjustments = regionalToneAdjustments.map { requested in
             var regional = requested
@@ -1485,5 +1437,9 @@ typealias ProfessionalEditingRecipe = AutomaticEditingRecipe
 extension Float {
     func clamped(to range: ClosedRange<Float>) -> Float {
         min(max(self, range.lowerBound), range.upperBound)
+    }
+
+    func finite(or fallback: Float) -> Float {
+        isFinite ? self : fallback
     }
 }

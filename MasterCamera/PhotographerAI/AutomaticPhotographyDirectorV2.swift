@@ -398,7 +398,7 @@ struct AdaptiveLookGeneratorV2 {
                 .clamped(to: -0.07...0)
         }
         recipe.hsl = hsl
-        guard intent.basis == .atmosphericCinematic, !analysis.containsPersonEvidence else { return }
+        guard intent.basis == .atmosphericCinematic else { return }
         recipe.cinematicColorGradeMode = .measuredCoolCinematic
         recipe.shadowCoolAmount = (intent.ambientColorSeparation * 0.22).clamped(to: 0...0.075)
         recipe.midtoneCoolAmount = (intent.ambientColorSeparation * 0.12).clamped(to: 0...0.04)
@@ -424,17 +424,7 @@ struct AdaptiveLookGeneratorV2 {
         guard understanding.containsPerson else { return }
         recipe.faceExposureEV = 0
         recipe.subjectExposureEV = 0
-        recipe.skinTextureProtection = 0.8
-        recipe.temperatureShift = recipe.temperatureShift.clamped(to: -80...80)
-        recipe.tintShift = recipe.tintShift.clamped(to: -2...2)
-        recipe.colorGradeIntensity = 0
-        recipe.shadowCoolAmount = 0
-        recipe.midtoneCoolAmount = 0
-        recipe.midtoneWarmAmount = 0
-        recipe.highlightWarmAmount = 0
-        recipe.hsl.orangeHue = 0
-        recipe.hsl.orangeSaturation = 0
-        recipe.hsl.orangeLuminance = 0
+        recipe.skinTextureProtection = 0
     }
 
     private func makeRegionalAdjustment(

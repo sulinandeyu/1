@@ -106,22 +106,10 @@ struct ColorIntegrityMetrics: Equatable, Sendable {
     )
 
     var riskPenalty: Float {
-        let neutralRisk: Float = neutralCoverage >= 0.015
-            ? max(0, neutralChromaIncrease - 0.012) * 9
-                + max(0, abs(neutralWarmShift) - 0.012) * 7
-                + max(0, abs(neutralGreenShift) - 0.012) * 7
-                + (protectedNeutralCoverage >= 0.015
-                    ? max(0, -protectedNeutralLuminanceShift - 0.025) * 5
-                    : 0)
-            : 0
-        let skinRisk: Float = skinCoverage >= 0.004
-            ? max(0, skinColorDifference - 0.016) * 8
-                + max(0, abs(skinWarmShift) - 0.014) * 7
-            : 0
-        return min(
-            1,
-            neutralRisk + skinRisk
-        )
+        // Compatibility field for diagnostics only. PT-PARAMETER-FREEDOM-001
+        // forbids source-relative skin/neutral colour changes from becoming a
+        // candidate penalty, attenuation signal or rollback trigger.
+        0
     }
 }
 

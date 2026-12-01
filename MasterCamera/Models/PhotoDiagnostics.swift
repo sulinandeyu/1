@@ -384,7 +384,7 @@ struct PhotoDiagnosticSection: Identifiable, Equatable, Sendable {
                 PhotoDiagnosticItem(label: "成片亮度", value: qualityCheck.measuredAnalysis.averageLuminance.percentText),
                 PhotoDiagnosticItem(label: "成片对比", value: qualityCheck.measuredAnalysis.contrastRange.percentText),
                 PhotoDiagnosticItem(
-                    label: "肤色保护",
+                    label: "人物区域色彩变化（仅记录）",
                     value: String(
                         format: "采样 %.1f%% · 色彩偏移 %.2f%% · 冷暖偏移 %+.2f%%",
                         qualityCheck.colorIntegrity.skinCoverage * 100,
@@ -393,7 +393,7 @@ struct PhotoDiagnosticSection: Identifiable, Equatable, Sendable {
                     )
                 ),
                 PhotoDiagnosticItem(
-                    label: "中性色保护",
+                    label: "中性色变化（仅记录）",
                     value: String(
                         format: "采样 %.1f%% · 染色 %+.2f%% · 冷暖 %+.2f%% · 绿偏 %+.2f%% · 亮度 %+.2f%%",
                         qualityCheck.colorIntegrity.neutralCoverage * 100,

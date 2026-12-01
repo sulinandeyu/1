@@ -122,17 +122,10 @@ struct QualityConfiguration: Equatable, Sendable {
     )
 }
 
+/// Identity protection is implemented by the absence of beauty, geometry,
+/// repair, reconstruction and generative operators. It deliberately contains
+/// no colour/tone/detail limits for photographs with people.
 struct PortraitConfiguration: Equatable, Sendable {
-    let faceRelightExposureEV: Float
-    let maximumPortraitSaturation: Float
-    let maximumPortraitVibrance: Float
-    let maximumPortraitSharpening: Float
-
-    static let `default` = PortraitConfiguration(
-        faceRelightExposureEV: 0.16,
-        maximumPortraitSaturation: 1.035,
-        maximumPortraitVibrance: 0.22,
-        maximumPortraitSharpening: 0.24
-    )
+    static let `default` = PortraitConfiguration()
 }
 

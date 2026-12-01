@@ -161,6 +161,7 @@ enum PhotographyKnowledgeRuleID: String, Equatable, Hashable, Sendable {
     case renderedTargetExploration = "PT-AESTHETIC-010"
     case measuredCoolCinematicStandard = "PT-AESTHETIC-011"
     case productionMeasuredAutomaticEdit = "PT-PRODUCTION-001"
+    case parameterFreedom = "PT-PARAMETER-FREEDOM-001"
     case protectedRegionalBlend = "PT-QA-003"
     case parameterLifecycleAudit = "PT-QA-004"
     case attributedNeutralProtection = "PT-QA-005"
@@ -968,16 +969,10 @@ struct PhotographyCandidateSelector {
         let rendered = evaluations.filter { $0.status != .skipped }
         guard !rendered.isEmpty else { return nil }
         let acceptable = rendered.filter { $0.status != .rejected }
-        if acceptable.isEmpty {
-            return rendered.first { $0.planID == PhotographyCandidateIntent.natural.rawValue }
-                ?? rendered.max { $0.preservationScore < $1.preservationScore }
-        }
+        guard !acceptable.isEmpty else { return nil }
         return acceptable.max { left, right in
             if abs(left.score - right.score) > 0.001 {
                 return left.score < right.score
-            }
-            if abs(left.preservationScore - right.preservationScore) > 0.001 {
-                return left.preservationScore < right.preservationScore
             }
             return left.durationMilliseconds > right.durationMilliseconds
         }

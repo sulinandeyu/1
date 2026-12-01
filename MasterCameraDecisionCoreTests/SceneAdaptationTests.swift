@@ -76,7 +76,7 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertNotEqual(overcast.recipe.skyHighlightAmount, clear.recipe.skyHighlightAmount)
     }
 
-    func testPortraitProtectionIsAHardConstraint() {
+    func testPortraitAuthenticityDoesNotProtectOriginalSkinColour() {
         let personMask = NormalizedPhotoMask(width: 1, height: 1, pixels: Data([255]))
         let portrait = decision(for: fixture(
             luminance: 0.324,
@@ -101,14 +101,14 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertFalse(portrait.treatmentPlan.portraitProtection.allowsGenerativeChanges)
         XCTAssertTrue(portrait.treatmentPlan.portraitProtection.preservesSkinTexture)
         XCTAssertEqual(portrait.recipe.faceExposureEV, 0)
-        XCTAssertLessThanOrEqual(portrait.recipe.subjectExposureEV, 0.16)
-        XCTAssertGreaterThanOrEqual(portrait.recipe.skinTextureProtection, 0.72)
-        XCTAssertEqual(portrait.recipe.hsl.orangeLuminance, 0)
+        XCTAssertEqual(portrait.recipe.subjectExposureEV, 0)
+        XCTAssertEqual(portrait.recipe.skinTextureProtection, 0)
+        XCTAssertTrue(portrait.recipeLifecycle.contains { $0.stage == "portraitProtection" })
     }
 
-    func testV82PortraitDoesNotManufactureOrangeSkinOrWarmSplitTone() {
+    func testPersonEvidenceDoesNotAttenuateGlobalPhotographyParameters() {
         let personMask = NormalizedPhotoMask(width: 2, height: 2, pixels: Data([255, 255, 0, 0]))
-        let portrait = decision(for: fixture(
+        let portraitAnalysis = fixture(
             luminance: 0.53,
             contrast: 0.66,
             saturation: 0.25,
@@ -120,14 +120,30 @@ final class SceneAdaptationTests: XCTestCase {
             faceLuminance: 0.51,
             backgroundLuminance: 0.49,
             personMask: personMask
-        ))
+        )
+        let nonPersonAnalysis = fixture(
+            luminance: 0.53,
+            contrast: 0.66,
+            saturation: 0.25,
+            red: 0.49,
+            green: 0.48,
+            blue: 0.45,
+            labels: ["indoor"],
+            faceCount: 0,
+            faceLuminance: nil,
+            backgroundLuminance: 0.49,
+            personMask: nil
+        )
+        let portrait = decision(for: portraitAnalysis)
+        let nonPerson = decision(for: nonPersonAnalysis)
 
-        XCTAssertEqual(portrait.recipe.hsl.orangeHue, 0)
-        XCTAssertEqual(portrait.recipe.hsl.orangeSaturation, 0)
-        XCTAssertEqual(portrait.recipe.hsl.orangeLuminance, 0)
-        XCTAssertLessThanOrEqual(portrait.recipe.colorGradeIntensity, 0.055)
-        XCTAssertLessThanOrEqual(portrait.recipe.highlightWarmAmount, 0.03)
-        XCTAssertLessThanOrEqual(abs(portrait.recipe.temperatureShift), 35)
+        XCTAssertEqual(portrait.recipe.hsl, nonPerson.recipe.hsl)
+        XCTAssertEqual(portrait.recipe.temperatureShift, nonPerson.recipe.temperatureShift)
+        XCTAssertEqual(portrait.recipe.tintShift, nonPerson.recipe.tintShift)
+        XCTAssertEqual(portrait.recipe.rgbCurves, nonPerson.recipe.rgbCurves)
+        XCTAssertEqual(portrait.recipe.tonalColorGrade, nonPerson.recipe.tonalColorGrade)
+        XCTAssertEqual(portrait.recipe.faceExposureEV, 0)
+        XCTAssertEqual(portrait.recipe.skinTextureProtection, 0)
     }
 
     func testV82OvercastArchitectureDoesNotCreateBlueSkyOrHeavySplitTone() {
@@ -157,9 +173,7 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertLessThanOrEqual(result.recipe.skySaturation, 1)
         XCTAssertLessThanOrEqual(result.recipe.hsl.cyanSaturation, 0)
         XCTAssertLessThanOrEqual(result.recipe.hsl.blueSaturation, 0)
-        XCTAssertLessThanOrEqual(result.recipe.colorGradeIntensity, 0.05)
-        XCTAssertLessThanOrEqual(result.recipe.shadowCoolAmount, 0.018)
-        XCTAssertGreaterThanOrEqual(result.recipe.exposureEV, -0.025)
+        XCTAssertFalse(result.recipeLifecycle.contains { $0.stage == "colorIntegrityGuards" })
     }
 
     func testRealReferenceMeasurementsCreateDifferentDirectorialPlans() {
@@ -240,8 +254,8 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertTrue(autumnNightPath.treatmentPlan.regionalTreatments.contains { $0.region == .vegetation })
     }
 
-    func testRecognitionFailureRemovesSemanticColorAssumptions() {
-        let failed = decision(for: fixture(
+    func testRecognitionFailureKeepsPixelDrivenGlobalPhotography() {
+        let analysis = fixture(
             labels: ["landscape", "sky", "forest"],
             recognition: SceneRecognitionDiagnostics(
                 status: .failed,
@@ -249,11 +263,27 @@ final class SceneAdaptationTests: XCTestCase {
                 acceptedLabelCount: 0,
                 reason: "test failure"
             )
-        ))
+        )
+        let problems = detector.detect(in: analysis)
+        let profile = PhotographyTargetProfile.measuredProductionCandidates(
+            analysis: analysis,
+            problems: problems
+        )[0]
+        let failed = engine.makeDecision(
+            for: analysis,
+            problems: problems,
+            targetProfile: profile,
+            enableMeasuredAestheticPlanning: true
+        )
 
-        XCTAssertEqual(failed.recipe.hsl, .neutral)
-        XCTAssertLessThanOrEqual(failed.recipe.colorGradeIntensity, 0.12)
-        XCTAssertTrue(failed.actions.contains { $0.title.contains("场景识别失败") })
+        XCTAssertTrue(
+            failed.recipe.hsl != .neutral
+                || !failed.recipe.rgbCurves.isIdentity
+                || !failed.recipe.tonalColorGrade.isNeutral
+                || failed.recipe.toneCurveAmount > 0.001
+        )
+        XCTAssertTrue(failed.parameterEvidence.contains { $0.knowledgeRuleIDs.contains(.parameterFreedom) })
+        XCTAssertFalse(failed.recipeLifecycle.contains { $0.stage == "colorIntegrityGuards" })
     }
 
     func testSegmentationFailureUsesSafeNonRegionalTreatment() {
@@ -647,7 +677,7 @@ final class SceneAdaptationTests: XCTestCase {
         }
     }
 
-    func testV8EveryPortraitCandidatePreservesHardProtection() {
+    func testEveryPortraitCandidateKeepsBeautyOperatorsOffWithoutColourAttenuation() {
         let personMask = NormalizedPhotoMask(width: 2, height: 2, pixels: Data([255, 255, 0, 0]))
         let analysis = fixture(
             luminance: 0.28,
@@ -668,12 +698,8 @@ final class SceneAdaptationTests: XCTestCase {
 
         for plan in plans {
             XCTAssertEqual(plan.recipe.faceExposureEV, 0)
-            XCTAssertLessThanOrEqual(plan.recipe.subjectExposureEV, 0.15)
-            XCTAssertGreaterThanOrEqual(plan.recipe.skinTextureProtection, 0.72)
-            XCTAssertEqual(plan.recipe.hsl.orangeLuminance, 0)
-            XCTAssertEqual(plan.recipe.hsl.orangeHue, 0)
-            XCTAssertEqual(plan.recipe.hsl.orangeSaturation, 0)
-            XCTAssertLessThanOrEqual(plan.recipe.colorGradeIntensity, 0.055)
+            XCTAssertEqual(plan.recipe.subjectExposureEV, 0)
+            XCTAssertEqual(plan.recipe.skinTextureProtection, 0)
         }
     }
 
@@ -707,6 +733,22 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertEqual(selected.planID, "accepted")
         XCTAssertEqual(selected.selectionBasis, .engineeringProxyOnly)
         XCTAssertEqual(selected.preferenceEvidenceStatus, .notEvaluated)
+    }
+
+    func testCandidateSelectorNeverFallsBackToRejectedNaturalCandidate() {
+        let rejected = PhotographyCandidateEvaluation(
+            planID: "natural-rejected",
+            title: "旧自然回退",
+            status: .rejected,
+            score: 100,
+            problemImprovement: 1,
+            preservationScore: 1,
+            issues: ["renderArtifact"],
+            reason: "真实渲染故障",
+            durationMilliseconds: 8,
+            selected: false
+        )
+        XCTAssertNil(PhotographyCandidateSelector().select(from: [rejected]))
     }
 
     func testCandidateSelectionCannotImplicitlyClaimHumanPreference() throws {
@@ -1848,8 +1890,7 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertTrue(analysis.containsPersonEvidence)
         XCTAssertTrue(result.treatmentPlan.portraitProtection.isActive)
         XCTAssertEqual(result.recipe.faceExposureEV, 0)
-        XCTAssertEqual(result.recipe.hsl.orangeHue, 0)
-        XCTAssertEqual(result.recipe.hsl.orangeSaturation, 0)
+        XCTAssertEqual(result.recipe.skinTextureProtection, 0)
         XCTAssertFalse(result.treatmentPlan.portraitProtection.allowsGeometryChanges)
         XCTAssertFalse(result.treatmentPlan.portraitProtection.allowsGenerativeChanges)
     }
@@ -2685,7 +2726,7 @@ final class SceneAdaptationTests: XCTestCase {
         let adjusted = try XCTUnwrap(feedback.adjustments.first)
         XCTAssertLessThan(adjusted.exposureEV.magnitude, requested.exposureEV.magnitude)
         XCTAssertLessThan(adjusted.blackPoint, requested.blackPoint)
-        XCTAssertGreaterThanOrEqual(adjusted.luminanceLowerBound, 0.14)
+        XCTAssertGreaterThanOrEqual(adjusted.luminanceLowerBound, 0.11)
         XCTAssertGreaterThanOrEqual(adjusted.luminanceFeather, 0.21)
     }
 
@@ -2705,7 +2746,8 @@ final class SceneAdaptationTests: XCTestCase {
 
         XCTAssertEqual(decision.recipeLifecycle.first?.stage, "solverOutput")
         XCTAssertEqual(decision.recipeLifecycle.last?.stage, "finalProductBounds")
-        XCTAssertTrue(decision.recipeLifecycle.contains { $0.stage == "problemSafetyLimits" })
+        XCTAssertTrue(decision.recipeLifecycle.contains { $0.stage == "executionAvailability" })
+        XCTAssertFalse(decision.recipeLifecycle.contains { $0.stage == "problemSafetyLimits" })
         XCTAssertFalse(decision.recipeLifecycle.last?.recipeSummary.isEmpty ?? true)
     }
 
@@ -2726,7 +2768,7 @@ final class SceneAdaptationTests: XCTestCase {
             corrected.regionalToneAdjustments.first { $0.region == TreatmentRegion.ground }
         )
 
-        XCTAssertGreaterThan(corrected.exposureEV, source.exposureEV)
+        XCTAssertEqual(corrected.exposureEV, source.exposureEV)
         XCTAssertLessThan(corrected.contrast, source.contrast)
         XCTAssertLessThan(correctedGround.exposureEV.magnitude, sourceGround.exposureEV.magnitude)
         XCTAssertGreaterThanOrEqual(correctedGround.luminanceLowerBound, 0.12)
@@ -3407,10 +3449,42 @@ final class SceneAdaptationTests: XCTestCase {
         measuredCorrection.saturation = 0.40
         XCTAssertEqual(
             measuredCorrection.clamped().saturation,
-            0.72,
+            0.40,
             accuracy: 0.0001,
-            "The wider correction range remains technically bounded."
+            "Renderer-valid desaturation must not be raised by an aesthetic floor."
         )
+    }
+
+    func testRecipeClampKeepsFullRendererValidPhotographyDomain() {
+        var recipe = AutomaticEditingRecipe.naturalEnhancement
+        recipe.exposureEV = 4.5
+        recipe.brightness = 0.7
+        recipe.contrast = 2.8
+        recipe.blackPoint = 0.62
+        recipe.saturation = 1.75
+        recipe.vibrance = -0.7
+        recipe.temperatureShift = 4_200
+        recipe.tintShift = -72
+        recipe.localContrastAmount = 0.85
+        recipe.skyExposureEV = -3.2
+        recipe.hsl.redHue = 0.42
+        recipe.hsl.orangeSaturation = -0.82
+        recipe.hsl.yellowLuminance = 0.74
+
+        let result = recipe.clamped()
+        XCTAssertEqual(result.exposureEV, 4.5, accuracy: 0.0001)
+        XCTAssertEqual(result.brightness, 0.7, accuracy: 0.0001)
+        XCTAssertEqual(result.contrast, 2.8, accuracy: 0.0001)
+        XCTAssertEqual(result.blackPoint, 0.62, accuracy: 0.0001)
+        XCTAssertEqual(result.saturation, 1.75, accuracy: 0.0001)
+        XCTAssertEqual(result.vibrance, -0.7, accuracy: 0.0001)
+        XCTAssertEqual(result.temperatureShift, 4_200, accuracy: 0.0001)
+        XCTAssertEqual(result.tintShift, -72, accuracy: 0.0001)
+        XCTAssertEqual(result.localContrastAmount, 0.85, accuracy: 0.0001)
+        XCTAssertEqual(result.skyExposureEV, -3.2, accuracy: 0.0001)
+        XCTAssertEqual(result.hsl.redHue, 0.42, accuracy: 0.0001)
+        XCTAssertEqual(result.hsl.orangeSaturation, -0.82, accuracy: 0.0001)
+        XCTAssertEqual(result.hsl.yellowLuminance, 0.74, accuracy: 0.0001)
     }
 
     func testMeasuredCinematicDecisionUsesProfessionalGradeWithoutChangingUnplannedMode() {
@@ -3446,7 +3520,7 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertGreaterThan(diagnostic.recipe.tonalColorGrade.neutralChromaProtection, 0.45)
     }
 
-    func testMeasuredCinematicDiagnosticDisablesGlobalGradeWhenPersonEvidenceExists() {
+    func testMeasuredCinematicDiagnosticKeepsGlobalGradeWhenPersonEvidenceExists() {
         let analysis = fixture(
             luminance: 0.54,
             contrast: 0.70,
@@ -3471,17 +3545,13 @@ final class SceneAdaptationTests: XCTestCase {
             enableMeasuredAestheticPlanning: true
         )
 
-        // The measured cinematic grade is a global operation.  Until it can
-        // exclude the protected person matte it must not tint skin at all.
-        XCTAssertEqual(diagnostic.recipe.cinematicColorGradeMode, .legacy)
-        XCTAssertEqual(diagnostic.recipe.colorGradeIntensity, 0, accuracy: 0.0001)
-        XCTAssertEqual(diagnostic.recipe.shadowCoolAmount, 0, accuracy: 0.0001)
-        XCTAssertEqual(diagnostic.recipe.midtoneCoolAmount, 0, accuracy: 0.0001)
-        XCTAssertEqual(diagnostic.recipe.highlightWarmAmount, 0, accuracy: 0.0001)
-        XCTAssertEqual(diagnostic.recipe.colorContrast, 0, accuracy: 0.0001)
-        XCTAssertTrue(diagnostic.recipe.rgbCurves.isIdentity)
-        XCTAssertTrue(diagnostic.recipe.tonalColorGrade.isNeutral)
-        XCTAssertEqual(diagnostic.recipe.hsl, .neutral)
+        XCTAssertEqual(diagnostic.recipe.cinematicColorGradeMode, .measuredCoolCinematic)
+        XCTAssertGreaterThan(diagnostic.recipe.colorGradeIntensity, 0)
+        XCTAssertGreaterThan(diagnostic.recipe.shadowCoolAmount, 0)
+        XCTAssertFalse(diagnostic.recipe.rgbCurves.isIdentity)
+        XCTAssertFalse(diagnostic.recipe.tonalColorGrade.isNeutral)
+        XCTAssertEqual(diagnostic.recipe.skinTextureProtection, 0)
+        XCTAssertEqual(diagnostic.recipe.faceExposureEV, 0)
     }
 
     func testProductionProfileChoosesMeasuredColorSeparationOnlyFromCurrentPixelEvidence() {
@@ -4050,7 +4120,7 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertTrue(ManualPhotographyParameters.rendererVerification.identifier.contains("v4"))
     }
 
-    func testMeasuredAestheticHypothesisReducesColorLiftWhenPersonEvidenceExists() {
+    func testMeasuredAestheticHypothesisDoesNotReduceGlobalColorForPersonEvidence() {
         let vegetationMask = NormalizedPhotoMask(
             width: 4,
             height: 4,
@@ -4088,13 +4158,15 @@ final class SceneAdaptationTests: XCTestCase {
             problems: detector.detect(in: portrait)
         )[0].profile
 
-        XCTAssertGreaterThan(
+        XCTAssertEqual(
             landscapeProfile.regionalIntent?.warmAccentStrength ?? 0,
-            portraitProfile.regionalIntent?.warmAccentStrength ?? 0
+            portraitProfile.regionalIntent?.warmAccentStrength ?? 0,
+            accuracy: 0.0001
         )
-        XCTAssertGreaterThan(
+        XCTAssertEqual(
             landscapeProfile.regionalIntent?.environmentCoolStrength ?? 0,
-            portraitProfile.regionalIntent?.environmentCoolStrength ?? 0
+            portraitProfile.regionalIntent?.environmentCoolStrength ?? 0,
+            accuracy: 0.0001
         )
     }
 
@@ -4378,7 +4450,7 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertGreaterThan(plans[2].recipe.colorGradeIntensity, 0)
     }
 
-    func testAutomaticDirectorV2PortraitProtectionDisablesEnvironmentColorGrade() {
+    func testAutomaticDirectorV2PersonEvidenceDoesNotDisableEnvironmentColorGrade() {
         let personMask = NormalizedPhotoMask(width: 2, height: 2, pixels: Data([255, 255, 0, 0]))
         let analysis = fixture(
             luminance: 0.46,
@@ -4398,16 +4470,10 @@ final class SceneAdaptationTests: XCTestCase {
             diagnosis: detector.structuredDiagnosis(in: analysis, report: report)
         )
 
-        for plan in plans {
-            XCTAssertEqual(plan.recipe.colorGradeIntensity, 0)
-            XCTAssertEqual(plan.recipe.shadowCoolAmount, 0)
-            XCTAssertEqual(plan.recipe.midtoneCoolAmount, 0)
-            XCTAssertEqual(plan.recipe.highlightWarmAmount, 0)
-            XCTAssertEqual(plan.recipe.hsl.orangeHue, 0)
-            XCTAssertEqual(plan.recipe.hsl.orangeSaturation, 0)
-            XCTAssertGreaterThanOrEqual(plan.recipe.skinTextureProtection, 0.8)
-            XCTAssertLessThanOrEqual(abs(plan.recipe.temperatureShift), 80)
-        }
+        XCTAssertTrue(plans.allSatisfy { $0.recipe.skinTextureProtection == 0 })
+        let cinematic = plans.first { $0.intent.basis == .atmosphericCinematic }
+        XCTAssertNotNil(cinematic)
+        XCTAssertGreaterThan(cinematic?.recipe.colorGradeIntensity ?? 0, 0)
     }
 
     func testAutomaticDirectorV2SelectorRejectsUnsafeCandidateAndRemainsProvisional() {
@@ -4430,6 +4496,25 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertEqual(selection.eligibleIdentifiers, ["safe"])
         XCTAssertTrue(selection.provisional)
         XCTAssertTrue(selection.reason.contains("人工偏好"))
+    }
+
+    func testSkinAndNeutralColourDeltasAreDiagnosticOnly() {
+        let metrics = ColorIntegrityMetrics(
+            neutralCoverage: 0.62,
+            neutralChromaIncrease: 0.48,
+            neutralWarmShift: -0.31,
+            neutralGreenShift: 0.27,
+            neutralLuminanceShift: -0.42,
+            protectedNeutralCoverage: 0.40,
+            protectedNeutralLuminanceShift: -0.36,
+            intentionalToneNeutralCoverage: 0.22,
+            intentionalToneNeutralLuminanceShift: -0.28,
+            skinCoverage: 0.18,
+            skinColorDifference: 0.44,
+            skinWarmShift: -0.35
+        )
+
+        XCTAssertEqual(metrics.riskPenalty, 0, accuracy: 0.0001)
     }
 
     func testV2BatchBlindPolicyIncludesCurrentBButNeverLeaksAutoSelection() {

@@ -925,7 +925,6 @@ final class PhotoProcessingPipeline {
         let separation = subjectImpact.map {
             (0.62 + min(0.28, abs($0.luminanceDelta - environmentMean) * 2.4)).clamped(to: 0...1)
         } ?? (0.58 + min(0.24, environmentImpacts.map { abs($0.luminanceDelta) }.max() ?? 0) * 1.8)
-        let neutralRisk = quality.colorIntegrity.riskPenalty
         let clippingIssues: Set<QualityIssue> = [.clippedHighlights, .crushedShadows, .expandedPureWhite, .abnormalBlackCoverage]
         let artifactIssues: Set<QualityIssue> = [.localMaskBoundaryArtifact, .overprocessedDetail, .amplifiedNoise]
         let clippingPenalty: Float = Set(quality.issues).isDisjoint(with: clippingIssues) ? 0 : 1
@@ -941,8 +940,10 @@ final class PhotoProcessingPipeline {
             technicalStatus: technical,
             intentAlignment: intentAlignment,
             subjectBackgroundSeparation: separation,
-            atmospherePreservation: (1 - neutralRisk * 0.65 - clippingPenalty * 0.35).clamped(to: 0...1),
-            neutralProtection: (1 - neutralRisk).clamped(to: 0...1),
+            atmospherePreservation: (1 - clippingPenalty * 0.35).clamped(to: 0...1),
+            // Retained for the V2 evidence schema; it is not a source-colour
+            // similarity score and does not constrain photographic rendering.
+            neutralProtection: 1,
             clippingPenalty: clippingPenalty,
             artifactPenalty: artifactPenalty
         )
@@ -1206,8 +1207,7 @@ final class PhotoProcessingPipeline {
                 impacts: initialImpacts,
                 risks: AdaptiveRegionalToneFeedbackRisks(
                     maskBoundaryArtifact: initialQuality.issues.contains(.localMaskBoundaryArtifact),
-                    neutralIntegrityLoss: initialQuality.issues.contains(.neutralLuminanceLoss)
-                        || initialQuality.issues.contains(.neutralColorDrift),
+                    neutralIntegrityLoss: false,
                     shadowDetailLoss: initialQuality.issues.contains(.crushedShadows)
                         || initialQuality.issues.contains(.abnormalBlackCoverage)
                         || initialQuality.issues.contains(.tooHarsh)
@@ -1743,37 +1743,36 @@ final class PhotoProcessingPipeline {
         var changed = false
 
         if rendered.averageLuminance > target.luminanceMaximum + 0.006 {
-            let residual = rendered.averageLuminance - target.luminanceMaximum
-            recipe.exposureEV -= (residual * 0.30).clamped(to: 0...0.055)
-            recipe.brightness -= (residual * 0.07).clamped(to: 0...0.012)
+            recipe.exposureEV += Float(log2(Double(
+                max(0.015, target.luminance) / max(0.015, rendered.averageLuminance)
+            )))
             changed = true
         } else if rendered.averageLuminance < target.luminanceMinimum - 0.006 {
-            let residual = target.luminanceMinimum - rendered.averageLuminance
-            recipe.exposureEV += (residual * 0.30).clamped(to: 0...0.055)
-            recipe.brightness += (residual * 0.07).clamped(to: 0...0.012)
+            recipe.exposureEV += Float(log2(Double(
+                max(0.015, target.luminance) / max(0.015, rendered.averageLuminance)
+            )))
             changed = true
         }
 
         let contrastResidual = target.contrast - rendered.contrastRange
         if abs(contrastResidual) > 0.025 {
-            recipe.contrast += (contrastResidual * 0.07).clamped(to: -0.018...0.018)
+            recipe.contrast *= target.contrast / max(rendered.contrastRange, 0.02)
             if contrastResidual > 0 {
-                recipe.toneCurveAmount += (contrastResidual * 0.18).clamped(to: 0...0.055)
-                recipe.localContrastAmount += (contrastResidual * 0.10).clamped(to: 0...0.025)
+                let response = contrastResidual / max(target.contrast, 0.08)
+                recipe.toneCurveAmount += response
+                recipe.localContrastAmount += response
             } else {
-                recipe.toneCurveAmount = max(0, recipe.toneCurveAmount - min(0.045, abs(contrastResidual) * 0.12))
-                recipe.localContrastAmount = max(0, recipe.localContrastAmount - min(0.02, abs(contrastResidual) * 0.08))
+                let response = abs(contrastResidual) / max(rendered.contrastRange, 0.08)
+                recipe.toneCurveAmount = max(0, recipe.toneCurveAmount - response)
+                recipe.localContrastAmount = max(0, recipe.localContrastAmount - response)
             }
             changed = true
         }
 
         let saturationResidual = target.saturation - rendered.averageSaturation
         if abs(saturationResidual) > 0.025 {
-            if saturationResidual > 0 {
-                recipe.vibrance += (saturationResidual * 0.16).clamped(to: 0...0.025)
-            } else {
-                recipe.saturation += (saturationResidual * 0.08).clamped(to: -0.018...0)
-            }
+            recipe.saturation *= target.saturation / max(rendered.averageSaturation, 0.01)
+            recipe.vibrance += saturationResidual
             changed = true
         }
 
@@ -1782,8 +1781,8 @@ final class PhotoProcessingPipeline {
             let desiredColorDelta = 0.005 + plan.colorSeparationStrength * 0.24
             let colorResidual = desiredColorDelta - vegetationImpact.colorDelta
             if colorResidual > 0.0025 {
-                recipe.hsl.yellowSaturation += (colorResidual * 1.4).clamped(to: 0...0.022)
-                recipe.hsl.yellowLuminance += (colorResidual * 0.45).clamped(to: 0...0.008)
+                recipe.hsl.yellowSaturation += colorResidual
+                recipe.hsl.yellowLuminance += colorResidual
                 changed = true
             }
         }
@@ -1792,10 +1791,9 @@ final class PhotoProcessingPipeline {
         return changed && refined != original ? refined : nil
     }
 
-    /// PT-AUTOCOLOR-001 production feedback. This is intentionally a single
-    /// measured pass: it corrects a named residual after a real render and does
-    /// not blindly multiply every control. Semantic regions remain optional;
-    /// colour/luminance range evidence is recorded as such.
+    /// PT-PARAMETER-FREEDOM-001 production feedback. Every change is derived
+    /// from a measured post-render residual. There is no aesthetic micro-step
+    /// ceiling; renderer-domain clamping remains the only numeric boundary.
     private func productionPhotographicFeedbackRecipe(
         from original: AutomaticEditingRecipe,
         target: AdaptivePhotographyTarget,
@@ -1830,20 +1828,19 @@ final class PhotoProcessingPipeline {
         let intentStrength = plan?.measuredIntentStrength ?? 0
         let nearlyUnchangedDespiteIntent = intentStrength >= 0.18 && processingImpact < 0.012
         if nearlyUnchangedDespiteIntent {
-            // A real photographic target that rendered almost unchanged is an
-            // execution residual, not proof that the source needed no grading.
-            recipe.toneCurveAmount += 0.055 + intentStrength * 0.075
-            recipe.localContrastAmount += (
-                0.018 + intentStrength * 0.028
-            ) * max(0.35, 1 - source.noiseEstimate * 2.6)
-            recipe.upperMidtoneSeparation += 0.014 + intentStrength * 0.018
+            let responseGain = (intentStrength / max(processingImpact, 0.001))
+                .clamped(to: 1...8)
+            recipe.toneCurveAmount *= responseGain
+            recipe.localContrastAmount *= responseGain
+            recipe.upperMidtoneSeparation *= responseGain
             if !recipe.rgbCurves.isIdentity {
-                recipe.rgbCurves.intensity += 0.045 + intentStrength * 0.055
+                recipe.rgbCurves.intensity *= responseGain
                 residuals.append("RGBCurve")
             }
             if !recipe.tonalColorGrade.isNeutral {
-                recipe.tonalColorGrade.shadows.amount += intentStrength * 0.045
-                recipe.tonalColorGrade.midtones.amount += intentStrength * 0.035
+                recipe.tonalColorGrade.shadows.amount *= responseGain
+                recipe.tonalColorGrade.midtones.amount *= responseGain
+                recipe.tonalColorGrade.highlights.amount *= responseGain
                 residuals.append("threeWayGrade")
             }
             residuals.append("photographicExpressionTooWeak")
@@ -1853,16 +1850,16 @@ final class PhotoProcessingPipeline {
         // chromatic pixels. It is a colour-range operation, not object identity.
         if let plan, plan.colorSeparationStrength > 0.004 {
             let hue = source.hueDistribution
-            let demand = plan.colorSeparationStrength.clamped(to: 0...0.30)
+            let demand = plan.colorSeparationStrength.clamped(to: 0...1)
             if hue.orange > 0.012 {
-                recipe.hsl.orangeSaturation += demand * (hue.orange / 0.12).clamped(to: 0...1) * 0.16
+                recipe.hsl.orangeSaturation += demand * (hue.orange / 0.12).clamped(to: 0...1)
             }
             if hue.yellow > 0.012 {
-                recipe.hsl.yellowSaturation += demand * (hue.yellow / 0.14).clamped(to: 0...1) * 0.18
+                recipe.hsl.yellowSaturation += demand * (hue.yellow / 0.14).clamped(to: 0...1)
             }
             if hue.green > 0.02, plan.ambientDesaturationStrength > 0.01 {
                 recipe.hsl.greenSaturation -= plan.ambientDesaturationStrength
-                    * (hue.green / 0.20).clamped(to: 0...1) * 0.16
+                    * (hue.green / 0.20).clamped(to: 0...1)
             }
             residuals.append("measuredColorRanges")
         }
@@ -2160,8 +2157,6 @@ final class PhotoProcessingPipeline {
             .tooHarsh,
             .crushedShadows,
             .abnormalBlackCoverage,
-            .neutralLuminanceLoss,
-            .neutralColorDrift,
             .localMaskBoundaryArtifact
         ]
         guard !issues.isDisjoint(with: correctable) else { return nil }
@@ -2369,19 +2364,15 @@ final class PhotoProcessingPipeline {
                     && !aestheticProgress.hasMeaningfulProgress
                     ? 18
                     : 0
-                let colorIntegrityPenalty = quality.colorIntegrity.riskPenalty * 34
                 let score = (improvement * 32)
                     + (targetAttainment * 26)
                     + (max(0, targetProgress) * 18)
-                    + (preservation * 16)
                     + (aestheticProgress.subjectPriority * 13)
                     + (aestheticProgress.regionalHarmony * 13)
                     + 10
                     - technicalPenalty
                     - insufficientImprovementPenalty
                     - photographicIntentUnfulfilledPenalty
-                    - colorIntegrityPenalty
-                    - Float(quality.issues.count) * 3
                 let duration = Self.milliseconds(ProcessInfo.processInfo.systemUptime - start)
                 let evaluation = PhotographyCandidateEvaluation(
                     planID: plan.id,
@@ -2395,7 +2386,7 @@ final class PhotoProcessingPipeline {
                     harmonyScore: aestheticProgress.regionalHarmony,
                     issues: quality.issues.map(\.rawValue),
                     regionImpacts: regionImpacts,
-                    reason: "\(plan.rationale) 技术质检=\(quality.status.rawValue)；逐图目标达成=\(Int((targetAttainment * 100).rounded()))%，相对原图目标进展=\(Int((targetProgress * 100).rounded()))%，主体改善代理=\(Int((aestheticProgress.subjectPriority * 100).rounded()))%，区域协调代理=\(Int((aestheticProgress.regionalHarmony * 100).rounded()))%，肤色/中性色风险=\(Int((quality.colorIntegrity.riskPenalty * 100).rounded()))%，弱改善惩罚=\(Int(insufficientImprovementPenalty))，摄影意图未实现惩罚=\(Int(photographicIntentUnfulfilledPenalty))；当前仅为工程代理评分，人工摄影偏好=未评价。",
+                    reason: "\(plan.rationale) 技术质检=\(quality.status.rawValue)；逐图目标达成=\(Int((targetAttainment * 100).rounded()))%，相对原图目标进展=\(Int((targetProgress * 100).rounded()))%，主体改善代理=\(Int((aestheticProgress.subjectPriority * 100).rounded()))%，区域协调代理=\(Int((aestheticProgress.regionalHarmony * 100).rounded()))%，肤色/中性色变化仅记录=\(Int((quality.colorIntegrity.riskPenalty * 100).rounded()))%，弱改善惩罚=\(Int(insufficientImprovementPenalty))，摄影意图未实现惩罚=\(Int(photographicIntentUnfulfilledPenalty))；当前仅为工程代理评分，人工摄影偏好=未评价。",
                     durationMilliseconds: duration,
                     selected: false
                 )
@@ -2497,16 +2488,12 @@ final class PhotoProcessingPipeline {
         quality: QualityCheckResult,
         hasProblems: Bool
     ) -> Float {
-        let impact = quality.processingImpact.normalizedMeanAbsoluteRGBDifference
-        // Preservation is a technical-integrity score, not a similarity-to-source
-        // reward. Deliberate tone/colour work is judged by clipping, neutrals,
-        // people and detail in QualityCheckService; only an unusually large
-        // whole-image displacement adds a secondary penalty here.
-        let upperSafetyEnvelope: Float = hasProblems ? 0.22 : 0.18
-        let overProcessingPenalty = max(0, impact - upperSafetyEnvelope) * 4
-        let warningPenalty = Float(quality.issues.count) * 0.07
-        let colorIntegrityPenalty = quality.colorIntegrity.riskPenalty * 0.38
-        return min(1, max(0, 1 - overProcessingPenalty - warningPenalty - colorIntegrityPenalty))
+        _ = hasProblems
+        // Retained for diagnostic schema compatibility. It now represents only
+        // whether the renderer avoided critical execution/artifact failures;
+        // source similarity, colour distance and skin/neutral changes have no
+        // influence on candidate selection.
+        return quality.status == .failed ? 0 : 1
     }
 
     func chooseFinalEdit(
@@ -2528,29 +2515,38 @@ final class PhotoProcessingPipeline {
     ) {
         if initialQualityCheck.status != .failed,
            configuration.productionAutomaticEditMode == .photographicMasterV2 {
-            let initialRegionImpacts = try qualityService.measureRegionImpacts(
-                originalData: originalData,
-                editedData: initialEditedData,
-                analysis: analysis
-            )
-            let initialAttainment = AdaptiveTargetAttainmentScorer().score(
+            var acceptedData = initialEditedData
+            var acceptedQuality = initialQualityCheck
+            var acceptedRecipe = initialRecipe
+            var acceptedAttainment = AdaptiveTargetAttainmentScorer().score(
                 target: target,
                 source: analysis,
                 edited: initialQualityCheck.measuredAnalysis
             )
-            let initialRegionalAttainment = regionalPlanExecutionScore(
-                plan: adaptiveRegionalTonePlan,
-                impacts: initialRegionImpacts
+            var acceptedImpacts = try qualityService.measureRegionImpacts(
+                originalData: originalData,
+                editedData: initialEditedData,
+                analysis: analysis
             )
-            if let feedback = productionPhotographicFeedbackRecipe(
-                from: initialRecipe,
-                target: target,
-                plan: aestheticPlan,
-                source: analysis,
-                rendered: initialQualityCheck.measuredAnalysis,
-                processingImpact: initialQualityCheck.processingImpact.normalizedMeanAbsoluteRGBDifference,
-                regionImpacts: initialRegionImpacts
-            ) {
+            var acceptedRegional = regionalPlanExecutionScore(
+                plan: adaptiveRegionalTonePlan,
+                impacts: acceptedImpacts
+            )
+            var feedbackHistory: [String] = []
+
+            // A bounded rendered-response optimizer. Each iteration starts from
+            // A, measures the actual output, and changes only named residuals.
+            // The limit is a mobile latency bound, not a parameter-strength cap.
+            for iteration in 1...3 {
+                guard let feedback = productionPhotographicFeedbackRecipe(
+                    from: acceptedRecipe,
+                    target: target,
+                    plan: aestheticPlan,
+                    source: analysis,
+                    rendered: acceptedQuality.measuredAnalysis,
+                    processingImpact: acceptedQuality.processingImpact.normalizedMeanAbsoluteRGBDifference,
+                    regionImpacts: acceptedImpacts
+                ) else { break }
                 let feedbackStart = ProcessInfo.processInfo.systemUptime
                 let feedbackData = try renderer.renderAutomaticEdit(
                     from: originalData,
@@ -2589,9 +2585,9 @@ final class PhotoProcessingPipeline {
                     impacts: feedbackRegionImpacts
                 )
                 let adopt = shouldSelectMeasuredAestheticFeedback(
-                    initialQuality: initialQualityCheck,
-                    initialAttainment: initialAttainment,
-                    initialRegionalAttainment: initialRegionalAttainment,
+                    initialQuality: acceptedQuality,
+                    initialAttainment: acceptedAttainment,
+                    initialRegionalAttainment: acceptedRegional,
                     feedbackQuality: feedbackQuality,
                     feedbackAttainment: feedbackAttainment,
                     feedbackRegionalAttainment: feedbackRegionalAttainment
@@ -2600,19 +2596,25 @@ final class PhotoProcessingPipeline {
                     ProcessInfo.processInfo.systemUptime - feedbackStart
                 )
                 AppLogger.imageEngine.info(
-                    "PT-AUTOCOLOR-001 实际渲染复测：residuals=\(feedback.residuals.joined(separator: ","), privacy: .public) initialTarget=\(initialAttainment) feedbackTarget=\(feedbackAttainment) initialRegional=\(initialRegionalAttainment) feedbackRegional=\(feedbackRegionalAttainment) initialQuality=\(initialQualityCheck.status.rawValue, privacy: .public) feedbackQuality=\(feedbackQuality.status.rawValue, privacy: .public) adopted=\(adopt) duration=\(feedbackDuration)ms"
+                    "PT-PARAMETER-FREEDOM-001 实际渲染复测 #\(iteration)：residuals=\(feedback.residuals.joined(separator: ","), privacy: .public) currentTarget=\(acceptedAttainment) feedbackTarget=\(feedbackAttainment) currentRegional=\(acceptedRegional) feedbackRegional=\(feedbackRegionalAttainment) currentQuality=\(acceptedQuality.status.rawValue, privacy: .public) feedbackQuality=\(feedbackQuality.status.rawValue, privacy: .public) adopted=\(adopt) duration=\(feedbackDuration)ms"
                 )
                 if adopt {
-                    return (
-                        feedbackData,
-                        feedbackQuality,
-                        feedback.recipe,
-                        analysis,
-                        "PT-AUTOCOLOR-001 单次渲染反馈修正：" + feedback.residuals.joined(separator: ",")
-                    )
-                }
+                    acceptedData = feedbackData
+                    acceptedQuality = feedbackQuality
+                    acceptedRecipe = feedback.recipe
+                    acceptedAttainment = feedbackAttainment
+                    acceptedImpacts = feedbackRegionImpacts
+                    acceptedRegional = feedbackRegionalAttainment
+                    feedbackHistory.append("#\(iteration):" + feedback.residuals.joined(separator: ","))
+                } else { break }
             }
-            return (initialEditedData, initialQualityCheck, initialRecipe, analysis, nil)
+            return (
+                acceptedData,
+                acceptedQuality,
+                acceptedRecipe,
+                analysis,
+                feedbackHistory.isEmpty ? nil : "PT-PARAMETER-FREEDOM-001 渲染反馈：" + feedbackHistory.joined(separator: " | ")
+            )
         }
 
         guard initialQualityCheck.status == .failed else {
@@ -2699,8 +2701,11 @@ final class PhotoProcessingPipeline {
         }
     }
 
-    /// V7 quality feedback is deliberately bounded: the original analysis is
-    /// reused and at most one issue-specific correction render is attempted.
+    /// Fault-specific render correction. Creative differences from A (skin or
+    /// neutral colour, global warmth, saturation, low-key tone) are evidence,
+    /// not failure reasons and therefore never attenuate the recipe here.
+    /// Only measured endpoint, noise, detail or mask-boundary faults modify the
+    /// operator that can cause that fault.
     func correctionRecipe(
         from original: AutomaticEditingRecipe,
         issues: [QualityIssue],
@@ -2710,287 +2715,57 @@ final class PhotoProcessingPipeline {
     ) -> AutomaticEditingRecipe {
         var recipe = original
         let set = Set(issues)
+        _ = colorIntegrity
 
         if !set.isDisjoint(with: [.possibleRenderFallback, .insufficientProcessingImpact]) {
             let luminanceResidual = target.luminance - measured.averageLuminance
             let contrastResidual = target.contrast - measured.contrastRange
             let saturationResidual = target.saturation - measured.averageSaturation
-            recipe.exposureEV += (luminanceResidual * 0.32).clamped(to: -0.08...0.08)
-            recipe.brightness += (luminanceResidual * 0.06).clamped(to: -0.018...0.018)
-            recipe.contrast += (contrastResidual * 0.1).clamped(to: -0.025...0.025)
-            recipe.toneCurveAmount += (abs(contrastResidual) * 0.28).clamped(to: 0...0.12)
-            recipe.localContrastAmount += (max(0, contrastResidual) * 0.12).clamped(to: 0...0.045)
-            if saturationResidual > 0 {
-                recipe.vibrance += (saturationResidual * 0.24).clamped(to: 0...0.045)
-            } else {
-                recipe.saturation += (saturationResidual * 0.1).clamped(to: -0.025...0)
-            }
+            recipe.exposureEV += log2(max(target.luminance, 0.001) / max(measured.averageLuminance, 0.001))
+            recipe.contrast *= target.contrast / max(measured.contrastRange, 0.001)
+            recipe.toneCurveAmount += abs(contrastResidual) / max(target.contrast, 0.001)
+            recipe.localContrastAmount += max(0, contrastResidual) / max(target.contrast, 0.001)
+            recipe.saturation *= target.saturation / max(measured.averageSaturation, 0.001)
+            recipe.vibrance += saturationResidual
         }
 
-        if !set.isDisjoint(with: [.tooDark, .crushedShadows, .abnormalBlackCoverage]) {
-            let residual = max(0, target.luminanceMinimum - measured.averageLuminance)
+        if !set.isDisjoint(with: [.crushedShadows, .abnormalBlackCoverage]) {
             let shadowResidual = max(0, measured.shadowRatio - target.shadowRatio)
-            recipe.exposureEV += (residual * 0.38).clamped(to: 0...0.1)
-            recipe.shadowAmount += (shadowResidual * 0.5).clamped(to: 0...0.16)
-            recipe.shadowRollOff += (shadowResidual * 0.35).clamped(to: 0...0.12)
-            recipe.shadowZoneExposureEV += (shadowResidual * 0.22).clamped(to: 0...0.07)
-            recipe.blackPoint = min(recipe.blackPoint, 0.004)
+            recipe.shadowAmount += shadowResidual
+            recipe.shadowRollOff += shadowResidual
+            recipe.shadowZoneExposureEV += log2(
+                max(target.luminanceMinimum, 0.001) / max(measured.averageLuminance, 0.001)
+            )
+            if set.contains(.abnormalBlackCoverage) { recipe.blackPoint = 0 }
         }
 
-        if !set.isDisjoint(with: [.tooBright, .clippedHighlights, .expandedPureWhite, .excessiveHighlightSpread]) {
-            let residual = max(0, measured.averageLuminance - target.luminanceMaximum)
+        if !set.isDisjoint(with: [.clippedHighlights, .expandedPureWhite, .excessiveHighlightSpread]) {
             let highlightResidual = max(0, measured.highlightRatio - target.highlightRatio)
-            recipe.exposureEV -= (residual * 0.35).clamped(to: 0...0.1)
-            recipe.highlightAmount -= (highlightResidual * 0.8).clamped(to: 0...0.2)
-            recipe.highlightRollOff += (highlightResidual * 0.6).clamped(to: 0...0.18)
-            recipe.highlightZoneExposureEV -= (highlightResidual * 0.28).clamped(to: 0...0.08)
-            recipe.whitePoint -= (highlightResidual * 0.08).clamped(to: 0...0.018)
+            recipe.highlightAmount -= highlightResidual
+            recipe.highlightRollOff += highlightResidual
+            recipe.highlightZoneExposureEV += log2(
+                max(target.luminanceMaximum, 0.001) / max(measured.averageLuminance, 0.001)
+            )
+            recipe.whitePoint -= highlightResidual
             recipe.bloomIntensity = 0
             recipe.halationIntensity = 0
         }
 
-        if set.contains(.tooFlat), !set.contains(.neutralLuminanceLoss) {
-            let residual = max(0, target.contrast - measured.contrastRange)
-            // This is driven by the measured post-render residual. The former
-            // correction changed a flat 0.20 span by only ~0.004 and then
-            // rejected B. Correct the operators responsible for depth instead
-            // of brightening the frame or relaxing the quality threshold.
-            recipe.toneCurveStyle = .cinematic
-            let hasColorSafetyFailure = !set.isDisjoint(with: [
-                .oversaturated,
-                .abnormalColorCast,
-                .neutralColorDrift,
-                .globalWarmCast,
-                .globalGreenCast
-            ])
-            if hasColorSafetyFailure {
-                // A chromatic safety failure and a flat luminance span require
-                // different operators. Increasing both the global S-curve and
-                // contrast made already warm fixtures more chromatic and pushed
-                // protected neutral midtones below the safety boundary. Keep
-                // the measured curve, build depth primarily with bounded local
-                // and upper-midtone separation, and let the colour branch below
-                // remove the offending chromatic operation.
-                // Do not chase the full creative contrast target while the
-                // rendered pixels already show a colour-integrity failure. At
-                // this stage only cross the technical flatness boundary; the
-                // original creative target remains recorded as unmet.
-                let safeContrastResidual = max(
-                    0,
-                    min(target.contrast, 0.255) - measured.contrastRange
-                )
-                let hasMeasuredProtectedNeutral =
-                    colorIntegrity.protectedNeutralCoverage
-                        >= NeutralToneSafetyAttribution.minimumProtectedCoverage
-                let protectedNeutralHeadroom = hasMeasuredProtectedNeutral
-                    ? max(
-                        0,
-                        colorIntegrity.protectedNeutralLuminanceShift
-                            - NeutralToneSafetyAttribution.protectedLuminanceLossThreshold
-                    )
-                    : 0.03
-                let globalContrastSafetyScale = min(
-                    1,
-                    protectedNeutralHeadroom / 0.03
-                )
-                // Cross the measured technical flatness boundary instead of
-                // applying another arbitrary micro adjustment, but spend only
-                // the contrast headroom demonstrated by protected neutral
-                // pixels.  With almost no headroom, keep `tooFlat` as a visible
-                // warning rather than creating real neutral damage merely to
-                // satisfy the engineering proxy.
-                recipe.contrast += (
-                    safeContrastResidual * 1.50 * globalContrastSafetyScale
-                ).clamped(to: 0...0.055)
-                recipe.localContrastAmount += (safeContrastResidual * 0.42).clamped(to: 0...0.025)
-                recipe.upperMidtoneSeparation += (
-                    safeContrastResidual * 0.20 * globalContrastSafetyScale
-                ).clamped(to: 0...0.012)
-
-                // The measured RGB curves and tonal grade can be the operations
-                // counteracting a warm source. Do not remove them merely because
-                // the final image is still too warm. Instead reduce the measured
-                // dominant warm range and global chroma while keeping protected
-                // low-chroma pixels out of that selective HSL operation.
-                let saturationExcess = max(0, measured.averageSaturation - target.saturation)
-                let safeSaturationTarget = min(
-                    measured.averageSaturation,
-                    target.saturation + 0.06
-                )
-                let saturationRatio = safeSaturationTarget
-                    / max(measured.averageSaturation, 0.001)
-                recipe.saturation *= saturationRatio.clamped(to: 0.78...0.96)
-                if set.contains(.globalWarmCast) {
-                    let orangeCoverage = measured.hueDistribution.orange
-                    recipe.hsl.orangeSaturation -= (orangeCoverage * 0.12)
-                        .clamped(to: 0.035...0.10)
-                }
-                if colorIntegrity.protectedNeutralLuminanceShift < -0.05 {
-                    if recipe.exposureEV < 0 { recipe.exposureEV *= 0.30 }
-                    if recipe.midtoneBias < 0 { recipe.midtoneBias *= 0.5 }
-                    // Reserve headroom before the stronger contrast pass. The
-                    // old 22% compensation below could not offset the measured
-                    // loss and the correction itself pushed protected neutral
-                    // pixels across the unchanged -0.065 rejection boundary.
-                    let desiredProtectedShift =
-                        NeutralToneSafetyAttribution.protectedLuminanceLossThreshold + 0.02
-                    let neutralRecovery = max(
-                        0,
-                        desiredProtectedShift
-                            - colorIntegrity.protectedNeutralLuminanceShift
-                    )
-                    recipe.exposureEV += (neutralRecovery * 1.40)
-                        .clamped(to: 0...0.035)
-                }
-            } else {
-                recipe.toneCurveAmount += (residual * 0.92).clamped(to: 0...0.28)
-                recipe.contrast += (residual * 0.72).clamped(to: 0...0.17)
-                recipe.localContrastAmount += (residual * 0.34).clamped(to: 0...0.10)
-                recipe.upperMidtoneSeparation += (residual * 0.24).clamped(to: 0...0.065)
-            }
-        }
-
-        if set.contains(.tooHarsh) || set.contains(.overprocessedDetail) {
-            recipe.contrast = min(recipe.contrast, 1.015)
-            recipe.localContrastAmount = min(recipe.localContrastAmount, 0.055)
-            recipe.sharpeningAmount = min(recipe.sharpeningAmount, 0.065)
-            recipe.toneCurveAmount = min(recipe.toneCurveAmount, 0.34)
-        }
-
-        if !set.isDisjoint(with: [
-            .oversaturated,
-            .abnormalColorCast,
-            .neutralColorDrift,
-            .globalWarmCast,
-            .globalGreenCast
-        ]) {
-            recipe.saturation = min(recipe.saturation, 0.995)
-            recipe.vibrance = min(recipe.vibrance, 0.055)
-            recipe.temperatureShift *= 0.2
-            recipe.tintShift *= 0.2
-            recipe.colorGradeIntensity = min(recipe.colorGradeIntensity, 0.04)
-            recipe.shadowCoolAmount = min(recipe.shadowCoolAmount, 0.015)
-            recipe.midtoneCoolAmount = min(recipe.midtoneCoolAmount, 0.015)
-            recipe.midtoneWarmAmount = min(recipe.midtoneWarmAmount, 0.015)
-            recipe.highlightWarmAmount = min(recipe.highlightWarmAmount, 0.02)
-            recipe.colorContrast = min(recipe.colorContrast, 0.02)
-            recipe.hsl.cyanHue = 0
-            recipe.hsl.blueHue = 0
-            recipe.hsl.greenHue = 0
-            recipe.hsl.cyanSaturation = min(recipe.hsl.cyanSaturation, 0)
-            recipe.hsl.blueSaturation = min(recipe.hsl.blueSaturation, 0)
-            recipe.hsl.greenSaturation = min(recipe.hsl.greenSaturation, 0)
-            if set.contains(.globalWarmCast) {
-                // A global warm-cast failure means selective warm operations
-                // escaped their intended role. Remove only their positive gain;
-                // do not neutralize the whole photograph or disable the check.
-                recipe.hsl.orangeSaturation = min(0, recipe.hsl.orangeSaturation)
-                recipe.hsl.yellowSaturation = min(0, recipe.hsl.yellowSaturation)
-                recipe.hsl.yellowLuminance = min(0, recipe.hsl.yellowLuminance)
-                recipe.midtoneWarmAmount = 0
-                recipe.highlightWarmAmount = 0
-                recipe.tonalColorGrade = ProfessionalTonalColorGrade(
-                    shadows: recipe.tonalColorGrade.shadows,
-                    midtones: recipe.tonalColorGrade.midtones,
-                    highlights: TonalColorVector(
-                        red: recipe.tonalColorGrade.highlights.red,
-                        green: recipe.tonalColorGrade.highlights.green,
-                        blue: recipe.tonalColorGrade.highlights.blue,
-                        amount: 0
-                    ),
-                    neutralChromaProtection: recipe.tonalColorGrade.neutralChromaProtection,
-                    highlightNeutralProtection: recipe.tonalColorGrade.highlightNeutralProtection
-                )
-            }
-        }
-
-        if !set.isDisjoint(with: [.portraitRegionOverAltered, .portraitTextureAltered, .skinToneDrift]) {
-            recipe.faceExposureEV = 0
-            recipe.subjectExposureEV = min(recipe.subjectExposureEV, 0.08)
-            recipe.temperatureShift *= 0.15
-            recipe.tintShift *= 0.15
-            recipe.hsl.orangeHue = 0
-            recipe.hsl.orangeLuminance = 0
-            recipe.hsl.orangeSaturation = 0
-            recipe.colorGradeIntensity = min(recipe.colorGradeIntensity, 0.025)
-            recipe.shadowCoolAmount = min(recipe.shadowCoolAmount, 0.01)
-            recipe.midtoneCoolAmount = min(recipe.midtoneCoolAmount, 0.008)
-            recipe.midtoneWarmAmount = min(recipe.midtoneWarmAmount, 0.01)
-            recipe.highlightWarmAmount = min(recipe.highlightWarmAmount, 0.015)
-            recipe.noiseReductionAmount = min(recipe.noiseReductionAmount, 0.012)
-            recipe.sharpeningAmount = min(recipe.sharpeningAmount, 0.055)
-            recipe.localContrastAmount = min(recipe.localContrastAmount, 0.045)
-            recipe.skinTextureProtection = max(recipe.skinTextureProtection, 0.76)
-        }
-
-        if set.contains(.neutralLuminanceLoss) {
-            // Correct the operators that can actually depress protected neutral
-            // midtones. Do not reset the whole photograph to a bright/neutral
-            // fallback and do not touch chromatic grading, whose implementation
-            // is luminance preserving.
-            recipe.blackPoint *= 0.30
-            if recipe.exposureEV < 0 { recipe.exposureEV *= 0.32 }
-            if recipe.lowerMidtoneLift < 0 { recipe.lowerMidtoneLift *= 0.25 }
-            if recipe.midtoneBias < 0 { recipe.midtoneBias *= 0.25 }
-            if recipe.upperMidtoneSeparation < 0 { recipe.upperMidtoneSeparation *= 0.5 }
-            if recipe.contrast > 1 { recipe.contrast = 1 + ((recipe.contrast - 1) * 0.55) }
-            recipe.toneCurveAmount *= 0.60
-            recipe.rgbCurves = softenedRGBCurves(recipe.rgbCurves, factor: 0.35)
-            let protectedLoss = max(
-                0,
-                -colorIntegrity.protectedNeutralLuminanceShift
-                    + NeutralToneSafetyAttribution.protectedLuminanceLossThreshold
-            )
-            recipe.exposureEV += (protectedLoss * 0.22).clamped(to: 0...0.035)
-            recipe.highlightAmount = max(recipe.highlightAmount, 0.78)
-            recipe.whitePoint = max(recipe.whitePoint, 0.985)
-            recipe.highlightZoneExposureEV = max(recipe.highlightZoneExposureEV, -0.045)
-        }
-
         if set.contains(.localMaskBoundaryArtifact) {
-            recipe.localContrastAmount = min(recipe.localContrastAmount, 0.04)
-            recipe.skyExposureEV *= 0.5
-            recipe.skyHighlightAmount = max(recipe.skyHighlightAmount, 0.78)
-            recipe.hsl.greenSaturation *= 0.55
-            recipe.hsl.yellowSaturation *= 0.55
-            recipe.hsl.cyanSaturation *= 0.55
-            recipe.hsl.blueSaturation *= 0.55
+            recipe.skyExposureEV = 0
+            recipe.skyHighlightAmount = 1
+            recipe.skySaturation = 1
         }
 
         if set.contains(.amplifiedNoise) {
-            recipe.noiseReductionAmount = max(recipe.noiseReductionAmount, 0.045)
-            recipe.sharpeningAmount = min(recipe.sharpeningAmount, 0.055)
-            recipe.localContrastAmount = min(recipe.localContrastAmount, 0.045)
+            recipe.noiseReductionAmount += measured.noiseEstimate
+            recipe.sharpeningAmount = 0
             recipe.grainAmount = 0
-            recipe.shadowZoneExposureEV = min(recipe.shadowZoneExposureEV, 0.08)
         }
+
+        if set.contains(.overprocessedDetail) { recipe.sharpeningAmount = 0 }
 
         return recipe.clamped()
-    }
-
-    private func softenedRGBCurves(
-        _ curves: ProfessionalRGBCurves,
-        factor: Float
-    ) -> ProfessionalRGBCurves {
-        let amount = factor.clamped(to: 0...1)
-        func soften(_ curve: SevenPointChannelCurve) -> SevenPointChannelCurve {
-            let identity = SevenPointChannelCurve.identity
-            return SevenPointChannelCurve(
-                black: identity.black + ((curve.black - identity.black) * amount),
-                shadow: identity.shadow + ((curve.shadow - identity.shadow) * amount),
-                lowerMidtone: identity.lowerMidtone + ((curve.lowerMidtone - identity.lowerMidtone) * amount),
-                midtone: identity.midtone + ((curve.midtone - identity.midtone) * amount),
-                upperMidtone: identity.upperMidtone + ((curve.upperMidtone - identity.upperMidtone) * amount),
-                highlight: identity.highlight + ((curve.highlight - identity.highlight) * amount),
-                white: identity.white + ((curve.white - identity.white) * amount)
-            )
-        }
-        return ProfessionalRGBCurves(
-            red: soften(curves.red),
-            green: soften(curves.green),
-            blue: soften(curves.blue),
-            intensity: curves.intensity * 0.42
-        )
     }
 
     private func logQualityEvidence(
@@ -3004,7 +2779,7 @@ final class PhotoProcessingPipeline {
         let issues = quality.issues.map(\.rawValue).joined(separator: ",")
         let regions = regionalExecutionDetails.joined(separator: "；")
         AppLogger.imageEngine.info(
-            "\(label, privacy: .public)：status=\(quality.status.rawValue, privacy: .public) issues=[\(issues, privacy: .public)] sourceLuminance=\(sourceAverageLuminance) editedLuminance=\(quality.measuredAnalysis.averageLuminance) protectedNeutralCoverage=\(color.protectedNeutralCoverage) protectedNeutralShift=\(color.protectedNeutralLuminanceShift) intentionalToneCoverage=\(color.intentionalToneNeutralCoverage) intentionalToneShift=\(color.intentionalToneNeutralLuminanceShift) regions=[\(regions, privacy: .public)] recipe=\(recipe.traceSummary, privacy: .public)"
+            "\(label, privacy: .public)：status=\(quality.status.rawValue, privacy: .public) issues=[\(issues, privacy: .public)] sourceLuminance=\(sourceAverageLuminance) editedLuminance=\(quality.measuredAnalysis.averageLuminance) measuredNeutralCoverage=\(color.protectedNeutralCoverage) measuredNeutralShift=\(color.protectedNeutralLuminanceShift) intentionalToneCoverage=\(color.intentionalToneNeutralCoverage) intentionalToneShift=\(color.intentionalToneNeutralLuminanceShift) note=neutral_and_skin_metrics_do_not_limit_photography regions=[\(regions, privacy: .public)] recipe=\(recipe.traceSummary, privacy: .public)"
         )
     }
 

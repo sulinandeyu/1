@@ -21,7 +21,6 @@ final class CoreImageRenderer {
     private let outputColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private let localAdjustmentProcessor = LocalAdjustmentProcessor()
     private let skyAdjustmentProcessor = SkyAdjustmentProcessor()
-    private let skinTextureProtectionProcessor = SkinTextureProtectionProcessor()
     private let cinematicToneMappingEngine = CinematicToneMappingEngine()
     private let professionalRGBCurveProcessor = ProfessionalRGBCurveProcessor()
     private let professionalHSLProcessor = ProfessionalHSLProcessor()
@@ -418,8 +417,11 @@ final class CoreImageRenderer {
         start = ProcessInfo.processInfo.systemUptime
         let denoised = applyNoiseReduction(to: local, recipe: recipe)
         let sharpened = applySharpening(to: denoised, recipe: recipe)
-        let protected = skinTextureProtectionProcessor.protectTexture(processedImage: sharpened, sourceImage: local, analysis: analysis, amount: recipe.skinTextureProtection)
-        let finished = try checkedCanvas(cinematicLensCharacterProcessor.apply(to: protected, recipe: recipe), canvas: canvas, stage: "镜头特征")
+        // Normal photographic colour, tone and detail operations intentionally
+        // apply to the entire frame, including people.  Authenticity is enforced
+        // by the absence of beauty, geometry, repair, reconstruction or
+        // generative operators—not by restoring skin pixels to the source.
+        let finished = try checkedCanvas(cinematicLensCharacterProcessor.apply(to: sharpened, recipe: recipe), canvas: canvas, stage: "镜头特征")
         let detailTime = ProcessInfo.processInfo.systemUptime - start
         return (finished, canvas, [
             ("A 原始照片", input),
@@ -700,7 +702,6 @@ final class CoreImageRenderer {
         if recipe.localContrastAmount > 0.001 { modules.append("局部对比/材质") }
         if recipe.noiseReductionAmount > 0.001 { modules.append("降噪") }
         if recipe.sharpeningAmount > 0.001 { modules.append("亮度锐化") }
-        if recipe.skinTextureProtection > 0.001 { modules.append("肤质保护") }
         if recipe.vignetteIntensity > 0.001 { modules.append("暗角") }
         if recipe.grainAmount > 0.001 { modules.append("胶片颗粒") }
         if recipe.bloomIntensity > 0.001 { modules.append("高光 Bloom") }
