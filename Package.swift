@@ -19,7 +19,6 @@ let package = Package(
                 "MLModels",
                 "Models",
                 "Processing",
-                "QualityControl",
                 "Storage/PhotoLibraryManager.swift",
                 "Utilities",
                 "ViewModels",
