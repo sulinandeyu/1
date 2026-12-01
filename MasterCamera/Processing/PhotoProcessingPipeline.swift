@@ -2779,48 +2779,31 @@ final class PhotoProcessingPipeline {
                     0,
                     min(target.contrast, 0.255) - measured.contrastRange
                 )
-                recipe.contrast += (safeContrastResidual * 0.55).clamped(to: 0...0.035)
+                recipe.contrast += (safeContrastResidual * 0.75).clamped(to: 0...0.035)
                 recipe.localContrastAmount += (safeContrastResidual * 0.42).clamped(to: 0...0.025)
                 recipe.upperMidtoneSeparation += (safeContrastResidual * 0.20).clamped(to: 0...0.012)
 
-                // The failure is based on actual output pixels, so attenuate
-                // the custom colour operators that produced it rather than
-                // inferring safety from their nominal cool/warm directions.
-                recipe.rgbCurves = softenedRGBCurves(recipe.rgbCurves, factor: 0.42)
-                recipe.tonalColorGrade = ProfessionalTonalColorGrade(
-                    shadows: TonalColorVector(
-                        red: recipe.tonalColorGrade.shadows.red,
-                        green: recipe.tonalColorGrade.shadows.green,
-                        blue: recipe.tonalColorGrade.shadows.blue,
-                        amount: recipe.tonalColorGrade.shadows.amount * 0.36
-                    ),
-                    midtones: TonalColorVector(
-                        red: recipe.tonalColorGrade.midtones.red,
-                        green: recipe.tonalColorGrade.midtones.green,
-                        blue: recipe.tonalColorGrade.midtones.blue,
-                        amount: recipe.tonalColorGrade.midtones.amount * 0.36
-                    ),
-                    highlights: TonalColorVector(
-                        red: recipe.tonalColorGrade.highlights.red,
-                        green: recipe.tonalColorGrade.highlights.green,
-                        blue: recipe.tonalColorGrade.highlights.blue,
-                        amount: recipe.tonalColorGrade.highlights.amount * 0.28
-                    ),
-                    neutralChromaProtection: max(
-                        recipe.tonalColorGrade.neutralChromaProtection,
-                        0.94
-                    ),
-                    highlightNeutralProtection: max(
-                        recipe.tonalColorGrade.highlightNeutralProtection,
-                        0.95
-                    )
-                )
+                // The measured RGB curves and tonal grade can be the operations
+                // counteracting a warm source. Do not remove them merely because
+                // the final image is still too warm. Instead reduce the measured
+                // dominant warm range and global chroma while keeping protected
+                // low-chroma pixels out of that selective HSL operation.
                 let saturationExcess = max(0, measured.averageSaturation - target.saturation)
-                recipe.saturation -= (saturationExcess * 0.72).clamped(to: 0...0.14)
+                let safeSaturationTarget = min(
+                    measured.averageSaturation,
+                    target.saturation + 0.06
+                )
+                let saturationRatio = safeSaturationTarget
+                    / max(measured.averageSaturation, 0.001)
+                recipe.saturation *= saturationRatio.clamped(to: 0.78...0.96)
+                if set.contains(.globalWarmCast) {
+                    let orangeCoverage = measured.hueDistribution.orange
+                    recipe.hsl.orangeSaturation -= (orangeCoverage * 0.12)
+                        .clamped(to: 0.035...0.10)
+                }
                 if colorIntegrity.protectedNeutralLuminanceShift < -0.05 {
-                    if recipe.exposureEV < 0 { recipe.exposureEV *= 0.72 }
+                    if recipe.exposureEV < 0 { recipe.exposureEV *= 0.30 }
                     if recipe.midtoneBias < 0 { recipe.midtoneBias *= 0.5 }
-                    recipe.toneCurveAmount *= 0.94
                 }
             } else {
                 recipe.toneCurveAmount += (residual * 0.92).clamped(to: 0...0.28)
