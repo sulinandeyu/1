@@ -3393,6 +3393,26 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertLessThan(brightSeparation, darkSeparation * 0.55)
     }
 
+    func testRecipeClampPreservesMeasuredColourSafetyDesaturation() {
+        var measuredCorrection = AutomaticEditingRecipe.naturalEnhancement
+        measuredCorrection.saturation = 0.79
+
+        XCTAssertEqual(
+            measuredCorrection.clamped().saturation,
+            0.79,
+            accuracy: 0.0001,
+            "A rendered oversaturation correction must not be raised back to the former 0.96 micro-edit floor."
+        )
+
+        measuredCorrection.saturation = 0.40
+        XCTAssertEqual(
+            measuredCorrection.clamped().saturation,
+            0.72,
+            accuracy: 0.0001,
+            "The wider correction range remains technically bounded."
+        )
+    }
+
     func testMeasuredCinematicDecisionUsesProfessionalGradeWithoutChangingUnplannedMode() {
         let analysis = fixture(
             luminance: 0.61,

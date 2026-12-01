@@ -2779,7 +2779,11 @@ final class PhotoProcessingPipeline {
                     0,
                     min(target.contrast, 0.255) - measured.contrastRange
                 )
-                recipe.contrast += (safeContrastResidual * 0.75).clamped(to: 0...0.035)
+                // Cross the measured technical flatness boundary instead of
+                // applying another micro adjustment.  The recipe clamp still
+                // bounds the final contrast, and the second render is checked
+                // by the unchanged quality gate.
+                recipe.contrast += (safeContrastResidual * 1.50).clamped(to: 0...0.055)
                 recipe.localContrastAmount += (safeContrastResidual * 0.42).clamped(to: 0...0.025)
                 recipe.upperMidtoneSeparation += (safeContrastResidual * 0.20).clamped(to: 0...0.012)
 
@@ -2804,6 +2808,19 @@ final class PhotoProcessingPipeline {
                 if colorIntegrity.protectedNeutralLuminanceShift < -0.05 {
                     if recipe.exposureEV < 0 { recipe.exposureEV *= 0.30 }
                     if recipe.midtoneBias < 0 { recipe.midtoneBias *= 0.5 }
+                    // Reserve headroom before the stronger contrast pass. The
+                    // old 22% compensation below could not offset the measured
+                    // loss and the correction itself pushed protected neutral
+                    // pixels across the unchanged -0.065 rejection boundary.
+                    let desiredProtectedShift =
+                        NeutralToneSafetyAttribution.protectedLuminanceLossThreshold + 0.02
+                    let neutralRecovery = max(
+                        0,
+                        desiredProtectedShift
+                            - colorIntegrity.protectedNeutralLuminanceShift
+                    )
+                    recipe.exposureEV += (neutralRecovery * 1.40)
+                        .clamped(to: 0...0.035)
                 }
             } else {
                 recipe.toneCurveAmount += (residual * 0.92).clamped(to: 0...0.28)

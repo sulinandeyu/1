@@ -709,7 +709,12 @@ struct AutomaticEditingRecipe: Equatable, Sendable {
             highlightRollOff: highlightRollOff.clamped(to: 0.0...1.0),
             whitePoint: whitePoint.clamped(to: 0.88...1.0),
             localContrastAmount: localContrastAmount.clamped(to: 0.0...0.28),
-            saturation: saturation.clamped(to: 0.96...1.08),
+            // PT-AUTOCOLOR-002: keep a technical floor, but do not erase a
+            // measured colour-safety correction.  The former 0.96 floor
+            // turned every requested 0.72...0.95 desaturation back into a
+            // near-neutral micro edit, so a rendered oversaturation or colour
+            // cast could not be corrected on the second pass.
+            saturation: saturation.clamped(to: 0.72...1.08),
             vibrance: vibrance.clamped(to: 0.0...0.32),
             temperatureShift: temperatureShift.clamped(to: -600.0...600.0),
             tintShift: tintShift.clamped(to: -15.0...15.0),
