@@ -1564,7 +1564,8 @@ final class SceneAdaptationTests: XCTestCase {
             || !result.recipe.rgbCurves.isIdentity
             || !result.recipe.tonalColorGrade.isNeutral
         XCTAssertTrue(hasExecutableGlobalExpression)
-        XCTAssertTrue(result.actions.contains { $0.title.contains("场景识别失败") })
+        XCTAssertEqual(analysis.sceneRecognitionDiagnostics.status, .failed)
+        XCTAssertTrue(result.recipeLifecycle.contains { $0.stage == "executionAvailability" })
         XCTAssertTrue(result.actions.contains { $0.title.contains("局部分割降级") })
     }
 
