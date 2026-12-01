@@ -2222,7 +2222,6 @@ struct AdaptivePhotographyParameterSolver {
         // caused the fault; they do not pre-attenuate every exposure request.
         let sourceLuminance = max(0.015, analysis.averageLuminance)
         let targetInStops = Float(log2(Double(max(0.015, targetLuminance) / sourceLuminance)))
-        let percentile = analysis.luminancePercentiles
         recipe.exposureEV = targetInStops
 
         let recoverableHighlights = max(0, analysis.highlightRatio - analysis.whiteRatio)
@@ -2240,7 +2239,6 @@ struct AdaptivePhotographyParameterSolver {
             (targetProfile?.regionalIntent?.midtoneDepth ?? 0) * 0.55
                 + max(0, 0.012 - analysis.blackRatio)
         )
-            : 0
 
         let recoverableShadows = max(0, analysis.shadowRatio - analysis.blackRatio)
         let noiseHeadroom = max(0, 1 - analysis.noiseEstimate * 2.4)

@@ -244,8 +244,10 @@ struct RegionalPixelAdjustment: Equatable, Sendable {
         recipe: AutomaticEditingRecipe
     ) -> RegionalPixelAdjustment? {
         if region == .subject, analysis.faceCount > 0 {
-            // Generic saliency is not precise enough to touch a face. Portraits keep
-            // using the whole-person exposure path and the hard texture protections.
+            // Generic saliency is not precise enough for a face-specific local
+            // operator. Global photographic exposure, curves, HSL and grading still
+            // apply to every pixel, including skin; only this imprecise local mask is
+            // skipped so it cannot behave like a face retouching operator.
             return nil
         }
         guard analysis.faceCount == 0 || analysis.personMask?.isValid == true else {
@@ -474,6 +476,25 @@ struct RegionalPixelAdjustment: Equatable, Sendable {
             fallback: "蒙版或置信度不足时跳过该区域，仅保留全局实测影调处理。"
         ).diagnosticClamped()
         return scaled.isActive ? scaled : nil
+    }
+
+    /// Restrict only to finite domains accepted by the production renderer.
+    /// Mask confidence is execution evidence and is deliberately not used as a
+    /// multiplier: a solved local adjustment must reach the pixels unchanged.
+    func diagnosticClamped() -> RegionalPixelAdjustment {
+        RegionalPixelAdjustment(
+            region: region,
+            exposureEV: exposureEV.finite(or: 0).clamped(to: -10...10),
+            highlightAmount: highlightAmount.finite(or: 1).clamped(to: 0...1),
+            shadowAmount: shadowAmount.finite(or: 0).clamped(to: -1...1),
+            contrast: contrast.finite(or: 1).clamped(to: 0...4),
+            saturation: saturation.finite(or: 1).clamped(to: 0...2),
+            temperatureShift: temperatureShift.finite(or: 0).clamped(to: -10_000...10_000),
+            clarity: clarity.finite(or: 0).clamped(to: 0...4),
+            confidence: confidence.finite(or: 0).clamped(to: 0...1),
+            reason: reason,
+            fallback: fallback
+        )
     }
 
     var isActive: Bool {
