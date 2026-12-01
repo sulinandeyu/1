@@ -180,7 +180,7 @@ struct PhotographyReferenceMatcher: Sendable {
                 blocked.append("语义内容关联弱：不得迁移主体、构图或场景色彩")
             }
             if analysis.faceCount > 0 {
-                blocked.append("人物肤色、面部纹理及人物局部参数")
+                blocked.append("人物身份、面部结构及美颜/重建类局部参数；正常全局摄影调色不受限")
             }
             return PhotographyReferenceMatch(
                 record: record,
@@ -558,7 +558,7 @@ struct PhotographyTargetProfile: Equatable, Sendable {
         }
         var protections = ["真实场景结构", "不可恢复的高光与暗部", "中性色与现场光氛围"]
         if analysis.containsPersonEvidence {
-            protections += ["人物身份与身体结构", "真实肤色与皮肤纹理"]
+            protections += ["人物身份、面部与身体结构；禁止美颜、重建和生成式修改"]
         }
         return PhotographyTargetProfile(
             hypothesisIdentifier: "D-measured-continuity",
@@ -1879,7 +1879,7 @@ struct PhotographyReferenceTargetGenerator {
             "参考图的绝对白平衡、HSL、曲线和内容特征"
         ]
         if analysis.faceCount > 0 {
-            items.append("人物身份、五官、肤色色相、皮肤纹理与体型")
+            items.append("人物身份、五官、面部纹理与体型；肤色和亮度允许随全局摄影参数正常变化")
         }
         return items
     }

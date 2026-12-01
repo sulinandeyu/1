@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-- 源码：`SOURCE_IMPLEMENTED / APPLE_CI_PENDING`
+- 源码：`SOURCE_IMPLEMENTED / APPLE_CI_PENDING_RUNNER`
 - Windows 四场景：`WINDOWS_CONTRACT_PROJECTION_COMPLETED`
 - Apple Core Image：`PENDING`
 - iPhone：`PENDING`
@@ -43,6 +43,8 @@ Windows 输出位于 `output/pt_parameter_freedom_001_20261201/`。它们是隔�
 - 因此当前摄影状态为 `AESTHETIC_OBJECTIVE_NOT_MET`，但参数自由、正式 B 接线和人物全局响应可以进入 Apple 编译/像素验证。
 
 ## 下一验证门槛
+
+Apple CI #159 已真实启动并发现两个 Swift 编译错误；提交 `19e651ebaa8692e5d71e33ebe5efcf71b4477e84` 已修复孤立三元表达式和区域参数数学域裁剪方法。Apple CI #160 在 macOS runner 队列等待约 15 分钟后、尚未执行任何步骤即被外部调度取消；GitHub App 无 Actions 重跑权限。因此当前不能标记 Apple 验证通过，后续推送将重新触发同一完整工作流。
 
 1. 完整 `swift test`。
 2. macOS Core Image 像素测试。

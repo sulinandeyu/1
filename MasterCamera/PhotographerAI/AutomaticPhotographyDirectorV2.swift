@@ -31,7 +31,7 @@ struct SceneUnderstandingAdapterV2 {
         }
         var protected = understanding.protectedRegions
         if analysis.containsPersonEvidence {
-            protected.append("人物真实肤色、皮肤纹理、五官与身体结构")
+            protected.append("人物身份、面部纹理、五官与身体结构；不保护原始肤色或亮度")
         }
         if analysis.semanticObjectRegions.contains(where: {
             $0.role == .vehicle && $0.confidence >= 0.55 && $0.mask.qualityAssessment.isUsable

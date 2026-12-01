@@ -154,10 +154,10 @@ final class PhotographyDecisionEngine {
         }
     }
 
-    /// V8.1 selects one of two photographic production modes from measured
-    /// subject evidence. A missing subject is not treated as a reason to do
-    /// almost nothing: reliable semantic regions still receive a coordinated,
-    /// bounded treatment.
+    /// Historical coordination implementation retained only so old diagnostic
+    /// records can still be decoded. It contains aesthetic caps and must never
+    /// re-enter formal B after PT-PARAMETER-FREEDOM-001.
+    @available(*, unavailable, message: "PT-PARAMETER-FREEDOM-001 removed the legacy capped coordination mode from formal B")
     private func applyCoordinationMode(
         analysis: PhotoAnalysis,
         context: PhotographyContext,

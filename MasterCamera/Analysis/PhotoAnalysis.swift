@@ -1225,7 +1225,7 @@ struct VisualSceneUnderstandingResult: Equatable, Sendable {
             maskEvidence(.architecture, .coreMLPanopticClassMask, analysis.architectureMask, analysis.architectureStatistics, "Core ML 建筑类级区域"),
             maskEvidence(.salientSubject, .visionSaliency, analysis.salientSubjectMask, analysis.salientSubjectStatistics, "Vision 显著区域；只表示视觉显著性，不表示对象身份"),
             maskEvidence(.person, .visionPersonSegmentation, analysis.personMask, nil, "Vision 人物区域；人物存在时仅用于保护与摄影级环境关系"),
-            maskEvidence(.protectedSkin, .visionFaceAndSkinProtection, analysis.skinMask, nil, "人脸/皮肤保护区域；不得用于美颜或外貌修改")
+            maskEvidence(.protectedSkin, .visionFaceAndSkinProtection, analysis.skinMask, nil, "人脸/皮肤证据；仅用于禁止美颜、修复、重建或结构修改，不抵消正常全局摄影调色")
         ]
         evidence.append(semanticEvidence(.pathOrRoad, role: .pathOrRoad, analysis: analysis))
         evidence.append(semanticEvidence(.vehicle, role: .vehicle, analysis: analysis))
@@ -1851,9 +1851,9 @@ struct PhotographyContext: Equatable, Sendable {
             style = .goldenHour; reason = "天空暖色与高光余量支持暖调摄影，重点保护暖色渐变。"
         } else if facets.contains(.portrait) || facets.contains(.groupPortrait) {
             if facets.contains(.nature) || facets.contains(.city) || facets.contains(.street) {
-                style = .environmentalPortrait; reason = "人物与环境同时构成画面，需要保护身份、肤色和现场光关系。"
+                style = .environmentalPortrait; reason = "人物与环境同时构成画面；保护身份与结构，肤色和受光仍完整响应全局摄影调色。"
             } else {
-                style = .commercialPortrait; reason = "人物是主要主体，优先稳定肤色、受光与皮肤纹理。"
+                style = .commercialPortrait; reason = "人物是主要主体；禁止美颜和结构修改，但不锁定原始肤色、亮度或色温。"
             }
         } else if facets.contains(.interior) || facets.contains(.workspace) {
             style = .interiorAtmosphere; reason = "室内空间与混合光决定观感，控制灯具高光并保留材质。"
