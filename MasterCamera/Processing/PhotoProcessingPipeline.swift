@@ -2779,13 +2779,33 @@ final class PhotoProcessingPipeline {
                     0,
                     min(target.contrast, 0.255) - measured.contrastRange
                 )
+                let hasMeasuredProtectedNeutral =
+                    colorIntegrity.protectedNeutralCoverage
+                        >= NeutralToneSafetyAttribution.minimumProtectedCoverage
+                let protectedNeutralHeadroom = hasMeasuredProtectedNeutral
+                    ? max(
+                        0,
+                        colorIntegrity.protectedNeutralLuminanceShift
+                            - NeutralToneSafetyAttribution.protectedLuminanceLossThreshold
+                    )
+                    : 0.03
+                let globalContrastSafetyScale = min(
+                    1,
+                    protectedNeutralHeadroom / 0.03
+                )
                 // Cross the measured technical flatness boundary instead of
-                // applying another micro adjustment.  The recipe clamp still
-                // bounds the final contrast, and the second render is checked
-                // by the unchanged quality gate.
-                recipe.contrast += (safeContrastResidual * 1.50).clamped(to: 0...0.055)
+                // applying another arbitrary micro adjustment, but spend only
+                // the contrast headroom demonstrated by protected neutral
+                // pixels.  With almost no headroom, keep `tooFlat` as a visible
+                // warning rather than creating real neutral damage merely to
+                // satisfy the engineering proxy.
+                recipe.contrast += (
+                    safeContrastResidual * 1.50 * globalContrastSafetyScale
+                ).clamped(to: 0...0.055)
                 recipe.localContrastAmount += (safeContrastResidual * 0.42).clamped(to: 0...0.025)
-                recipe.upperMidtoneSeparation += (safeContrastResidual * 0.20).clamped(to: 0...0.012)
+                recipe.upperMidtoneSeparation += (
+                    safeContrastResidual * 0.20 * globalContrastSafetyScale
+                ).clamped(to: 0...0.012)
 
                 // The measured RGB curves and tonal grade can be the operations
                 // counteracting a warm source. Do not remove them merely because
