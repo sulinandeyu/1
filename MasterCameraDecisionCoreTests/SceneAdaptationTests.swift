@@ -699,15 +699,22 @@ final class SceneAdaptationTests: XCTestCase {
             personMask: personMask
         )
         let problems = detector.detect(in: analysis)
+        let decision = engine.makeDecision(for: analysis, problems: problems)
         let plans = PhotographyCandidatePlanner().makePlans(
-            decision: engine.makeDecision(for: analysis, problems: problems),
+            decision: decision,
             analysis: analysis,
             problems: problems
         )
 
+        XCTAssertGreaterThan(decision.recipe.subjectExposureEV, 0.001)
         for plan in plans {
             XCTAssertEqual(plan.recipe.faceExposureEV, 0)
-            XCTAssertEqual(plan.recipe.subjectExposureEV, 0)
+            XCTAssertEqual(
+                plan.recipe.subjectExposureEV,
+                decision.recipe.subjectExposureEV,
+                accuracy: 0.0001,
+                "Measured whole-person relighting is normal photography and must not be attenuated during candidate exploration."
+            )
             XCTAssertEqual(plan.recipe.skinTextureProtection, 0)
         }
     }
