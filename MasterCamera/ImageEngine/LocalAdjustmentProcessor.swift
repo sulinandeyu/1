@@ -423,7 +423,7 @@ final class LocalAdjustmentProcessor {
         // not the requested photographic adjustment strength.
         let sourceCellSize = min(scaleX, scaleY)
         let radius = min(
-            max(max(extent.width, extent.height) * 0.006, sourceCellSize * 0.5),
+            max(max(extent.width, extent.height) * 0.006, sourceCellSize),
             18
         )
         blur.setValue(scaled.clampedToExtent(), forKey: kCIInputImageKey)
