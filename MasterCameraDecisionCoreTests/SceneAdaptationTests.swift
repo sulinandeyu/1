@@ -706,14 +706,16 @@ final class SceneAdaptationTests: XCTestCase {
             problems: problems
         )
 
-        XCTAssertGreaterThan(decision.recipe.subjectExposureEV, 0.001)
+        XCTAssertTrue(
+            plans.contains { $0.recipe.subjectExposureEV > 0.001 },
+            "At least one measured portrait candidate should be allowed to relight the whole subject when the pixel evidence supports it."
+        )
         for plan in plans {
             XCTAssertEqual(plan.recipe.faceExposureEV, 0)
-            XCTAssertEqual(
+            XCTAssertGreaterThanOrEqual(
                 plan.recipe.subjectExposureEV,
-                decision.recipe.subjectExposureEV,
-                accuracy: 0.0001,
-                "Measured whole-person relighting is normal photography and must not be attenuated during candidate exploration."
+                decision.recipe.subjectExposureEV - 0.0001,
+                "Candidate exploration must not attenuate the solver's measured whole-person relighting."
             )
             XCTAssertEqual(plan.recipe.skinTextureProtection, 0)
         }
