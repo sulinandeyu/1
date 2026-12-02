@@ -243,7 +243,6 @@ final class PhotographyDecisionEngine {
         guard analysis.containsPersonEvidence else { return }
 
         recipe.faceExposureEV = 0
-        recipe.subjectExposureEV = 0
         recipe.skinTextureProtection = 0
 
         actions.append(
@@ -1726,9 +1725,6 @@ struct AdaptiveRegionalTonePlanner {
         target: AdaptivePhotographyTarget,
         aestheticPlan: AestheticPhotographyPlan?
     ) -> AdaptiveRegionalTonePlan? {
-        if analysis.faceCount > 0, analysis.personMask?.isValid != true {
-            return nil
-        }
         // Confidence gates whether a semantic mask may be used (see
         // `reliableStatistics`). It must not repeatedly shrink a correction
         // whose direction and magnitude are already supported by measured
@@ -2378,15 +2374,21 @@ struct AdaptivePhotographyParameterSolver {
                 recipe.localContrastAmount,
                 localContrastResidual / max(target.contrast, 0.08)
             )
-            if !hasPerson,
-               analysis.subjectPriorityProfile.confidence >= 0.58,
-               let subject = reliableSubjectStatistics(analysis),
-               let desiredDelta = aestheticPlan?.subjectBackgroundDeltaTarget
+            if let desiredDelta = aestheticPlan?.subjectBackgroundDeltaTarget
                     ?? targetProfile.subjectBackgroundDeltaTarget {
-                let currentDelta = subject.averageLuminance - analysis.averageLuminance
-                let residual = desiredDelta - currentDelta
-                recipe.subjectExposureEV += residual
-                recipe.backgroundSeparation += abs(residual)
+                if hasPerson,
+                   analysis.personMask?.qualityAssessment.isUsable == true,
+                   let currentDelta = analysis.faceToBackgroundLuminanceDelta {
+                    let residual = desiredDelta - currentDelta
+                    recipe.subjectExposureEV += residual
+                    recipe.backgroundSeparation += abs(residual)
+                } else if analysis.subjectPriorityProfile.confidence >= 0.58,
+                          let subject = reliableSubjectStatistics(analysis) {
+                    let currentDelta = subject.averageLuminance - analysis.averageLuminance
+                    let residual = desiredDelta - currentDelta
+                    recipe.subjectExposureEV += residual
+                    recipe.backgroundSeparation += abs(residual)
+                }
             }
         }
 
@@ -2955,11 +2957,7 @@ struct AdaptivePhotographyParameterSolver {
         value: Float,
         analysis: PhotoAnalysis
     ) -> PhotographyParameterDecisionStatus {
-        if analysis.containsPersonEvidence,
-           [.orangeHSL, .yellowHSL, .localExposure, .localColor].contains(key),
-           analysis.personMask?.isValid != true {
-            return .disabledBySafety
-        }
+        _ = analysis
         let neutral: Float
         switch key {
         case .highlights, .whitePoint, .saturation: neutral = 1
@@ -3198,8 +3196,9 @@ struct PhotographyCandidatePlanner {
             recipe.faceExposureEV = 0
             // Person evidence is not a colour or tone protection signal.
             // Global photographic controls must affect every pixel, including
-            // skin.  Only face-specific/beauty-style local operations stay off.
-            recipe.subjectExposureEV = 0
+            // skin. Only face-specific/beauty-style local operations stay off;
+            // a measured whole-person/subject relighting value from the solver
+            // remains part of normal photography and must not be erased here.
             recipe.skinTextureProtection = 0
         }
 

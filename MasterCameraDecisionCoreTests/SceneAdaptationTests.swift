@@ -321,17 +321,27 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertFalse(result.treatmentPlan.regionalTreatments.contains { $0.region == .vegetation })
     }
 
-    func testFaceWithoutReliablePersonMaskBlocksSceneRegionClaims() {
+    func testFaceWithoutReliablePersonMaskDoesNotDisableReliablePhotographyRegion() {
         let regionMask = NormalizedPhotoMask(width: 2, height: 2, pixels: Data([255, 0, 0, 0]))
         let result = decision(for: fixture(
             labels: ["portrait", "street", "building"],
             faceCount: 1,
-            architectureMask: regionMask
+            architectureMask: regionMask,
+            architectureStatistics: regionStatistics(
+                luminance: 0.42,
+                contrast: 0.44,
+                saturation: 0.12,
+                red: 0.43,
+                green: 0.42,
+                blue: 0.41
+            )
         ))
 
         XCTAssertTrue(result.treatmentPlan.portraitProtection.isActive)
-        XCTAssertFalse(result.treatmentPlan.regionalTreatments.contains { $0.region == .architecture })
+        XCTAssertTrue(result.treatmentPlan.regionalTreatments.contains { $0.region == .architecture })
         XCTAssertFalse(result.treatmentPlan.regionalTreatments.contains { $0.region == .person })
+        XCTAssertEqual(result.recipe.faceExposureEV, 0)
+        XCTAssertEqual(result.recipe.skinTextureProtection, 0)
     }
 
     func testSmallPersonInLandscapeUsesEnvironmentStrategyWithoutDisablingPortraitProtection() {
@@ -1900,6 +1910,57 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertEqual(result.recipe.skinTextureProtection, 0)
         XCTAssertFalse(result.treatmentPlan.portraitProtection.allowsGeometryChanges)
         XCTAssertFalse(result.treatmentPlan.portraitProtection.allowsGenerativeChanges)
+    }
+
+    func testPortraitEvidenceDoesNotZeroMeasuredSubjectRelighting() {
+        let personMask = NormalizedPhotoMask(
+            width: 4,
+            height: 4,
+            pixels: Data([
+                0, 0, 0, 0,
+                0, 255, 255, 0,
+                0, 255, 255, 0,
+                0, 0, 0, 0
+            ])
+        )
+        let analysis = fixture(
+            luminance: 0.46,
+            contrast: 0.49,
+            saturation: 0.21,
+            labels: ["person", "indoor"],
+            faceCount: 1,
+            faceLuminance: 0.22,
+            backgroundLuminance: 0.55,
+            personMask: personMask
+        )
+        let problems = detector.detect(in: analysis)
+        let profile = PhotographyTargetProfile.measuredProduction(
+            analysis: analysis,
+            problems: problems
+        )
+        let result = engine.makeDecision(
+            for: analysis,
+            problems: problems,
+            targetProfile: profile,
+            enableMeasuredAestheticPlanning: true
+        )
+
+        XCTAssertGreaterThan(result.recipe.subjectExposureEV, 0.001)
+        XCTAssertEqual(result.recipe.faceExposureEV, 0)
+        XCTAssertEqual(result.recipe.skinTextureProtection, 0)
+        XCTAssertFalse(result.treatmentPlan.portraitProtection.allowsGeometryChanges)
+        XCTAssertFalse(result.treatmentPlan.portraitProtection.allowsGenerativeChanges)
+
+        let plans = PhotographyCandidatePlanner().makePlans(
+            decision: result,
+            analysis: analysis,
+            problems: problems
+        )
+        XCTAssertFalse(plans.isEmpty)
+        XCTAssertTrue(
+            plans.allSatisfy { $0.recipe.subjectExposureEV > 0.001 },
+            "Candidate exploration must not erase measured subject relighting merely because the photo contains a person."
+        )
     }
 
     func testAestheticPlannerControlsOnlyReferenceValidationDecision() throws {

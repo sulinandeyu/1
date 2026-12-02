@@ -65,7 +65,13 @@ final class QualityCheckService {
 
         if editedAnalysis.averageSaturation > 0.62,
            editedAnalysis.averageSaturation > originalAnalysis.averageSaturation + 0.1 {
-            issues.append(.oversaturated)
+            // Frame-average saturation is photography evidence, not proof of a
+            // gamut/rendering fault. Keep it observable without turning a
+            // deliberate colour treatment into a rejection, fallback, score
+            // penalty or hidden parameter attenuation.
+            AppLogger.imageEngine.info(
+                "饱和度变化证据：source=\(originalAnalysis.averageSaturation) edited=\(editedAnalysis.averageSaturation) classification=diagnostic_only"
+            )
         }
 
         if editedAnalysis.noiseEstimate > max(0.16, originalAnalysis.noiseEstimate + 0.055) {
@@ -366,10 +372,6 @@ final class QualityCheckService {
         let criticalIssues: Set<QualityIssue> = [
             .possibleRenderFallback,
             .canvasMismatch,
-            // Absolute frame-wide saturation above the measured technical
-            // failure threshold is an actual gamut/colour artifact, not a
-            // source-similarity or skin-colour constraint.
-            .oversaturated,
             .amplifiedNoise,
             .overprocessedDetail,
             .expandedPureWhite,

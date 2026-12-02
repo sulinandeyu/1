@@ -243,16 +243,6 @@ struct RegionalPixelAdjustment: Equatable, Sendable {
         analysis: PhotoAnalysis,
         recipe: AutomaticEditingRecipe
     ) -> RegionalPixelAdjustment? {
-        if region == .subject, analysis.faceCount > 0 {
-            // Generic saliency is not precise enough for a face-specific local
-            // operator. Global photographic exposure, curves, HSL and grading still
-            // apply to every pixel, including skin; only this imprecise local mask is
-            // skipped so it cannot behave like a face retouching operator.
-            return nil
-        }
-        guard analysis.faceCount == 0 || analysis.personMask?.isValid == true else {
-            return nil
-        }
         if region != .subject, analysis.segmentationDiagnostics.status == .failed {
             return nil
         }
@@ -289,43 +279,16 @@ struct RegionalPixelAdjustment: Equatable, Sendable {
             .compactMap { $0 }
         guard mask.activeCoverage(excluding: exclusions) >= 0.004 else { return nil }
 
-        let facets = Set(analysis.photographyContext.sceneFacets)
-        let semanticMatch: Bool
-        switch region {
-        case .subject:
-            semanticMatch = analysis.salientSubjectPriorityConfidence >= 0.54
-        case .ground:
-            semanticMatch = true
-        case .vegetation:
-            semanticMatch = !facets.isDisjoint(with: [.forest, .countryRoad, .nature])
-        case .water:
-            semanticMatch = !facets.isDisjoint(with: [.water, .coast])
-        case .architecture:
-            semanticMatch = !facets.isDisjoint(with: [.architecture, .city, .street, .interior, .workspace])
-        default:
-            semanticMatch = false
-        }
-        guard semanticMatch else { return nil }
-
-        let recognitionConfidence: Float
-        switch analysis.sceneRecognitionDiagnostics.status {
-        case .recognized:
-            recognitionConfidence = max(0.55, analysis.sceneRecognitionDiagnostics.topConfidence)
-        case .uncertain:
-            recognitionConfidence = 0.48
-        case .failed:
-            recognitionConfidence = 0.42
-        case .notEvaluated:
-            recognitionConfidence = 0.58
-        }
+        // The pixel mask and its measured statistics are the execution
+        // evidence. A missing/uncertain scene label must not disable or weaken
+        // an otherwise reliable photographic region.
         let coverageConfidence = min(
             1,
             max(0.42, mask.activeCoverage * 3.2) * mask.qualityAssessment.reliability
         )
-        let confidence = min(1, recognitionConfidence * coverageConfidence)
         let resolvedConfidence = region == .subject
-            ? min(confidence, analysis.salientSubjectPriorityConfidence)
-            : confidence
+            ? min(coverageConfidence, max(mask.qualityAssessment.reliability, analysis.salientSubjectPriorityConfidence))
+            : coverageConfidence
         let isNight = analysis.photographyContext.lightingConditions.contains(.night)
         let globalReference = analysis.averageLuminance
         let contrastDeficit = max(0, 0.56 - statistics.contrastRange)

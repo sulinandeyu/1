@@ -338,6 +338,23 @@ final class CoreImageRendererHostedTests: XCTestCase {
         XCTAssertEqual(sourceProperties[kCGImagePropertyPixelHeight] as? NSNumber, outputProperties[kCGImagePropertyPixelHeight] as? NSNumber)
     }
 
+    func testMeasuredSaturationChangeIsEvidenceNotAnAutomaticRejection() throws {
+        let source = try productionJPEG(width: 176, height: 128, variant: .warmAccent)
+        let edited = try saturationAdjustedJPEG(source, saturation: 2.8)
+        let quality = try QualityCheckService().check(
+            originalData: source,
+            editedData: edited,
+            sourceAnalysis: productionRegionalAnalysis()
+        )
+
+        XCTAssertGreaterThan(meanAbsoluteDifference(source, edited), 0.02)
+        XCTAssertFalse(
+            quality.issues.contains(.oversaturated),
+            "Frame-average saturation change alone is not proof of gamut or rendering damage."
+        )
+        XCTAssertNotEqual(quality.status, .failed)
+    }
+
     func testProductionTargetHypothesesCreateDistinctCoreImagePixels() throws {
         let source = try productionJPEG(width: 192, height: 136, variant: .warmAccent)
         let analysis = productionRegionalAnalysis()
@@ -412,6 +429,15 @@ final class CoreImageRendererHostedTests: XCTestCase {
         )
         let executed = renderer.adaptiveRegionalExecutionDetails(analysis: analysis, plan: plan)
         XCTAssertTrue(executed.contains { $0.hasPrefix("地面/道路：已执行") })
+        let legacyReceipts = renderer.regionalExecutionDetails(
+            for: .naturalEnhancement,
+            analysis: analysis,
+            adaptiveRegionalTonePlan: plan
+        )
+        XCTAssertEqual(legacyReceipts.count, 1)
+        XCTAssertTrue(legacyReceipts[0].contains("跳过"))
+        XCTAssertTrue(legacyReceipts[0].contains("防止同一区域重复处理"))
+        XCTAssertFalse(legacyReceipts.contains { $0.contains("已执行") })
 
         let service = QualityCheckService()
         let withoutAttribution = try service.check(
@@ -844,6 +870,25 @@ final class CoreImageRendererHostedTests: XCTestCase {
         filter.setValue(image, forKey: kCIInputImageKey)
         filter.setValue(ev, forKey: kCIInputEVKey)
         let output = filter.outputImage!.cropped(to: image.extent)
+        let context = CIContext(options: [
+            .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
+            .outputColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!
+        ])
+        guard let encoded = context.jpegRepresentation(
+            of: output,
+            colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
+            options: [:]
+        ) else { throw TestError.encoding }
+        return encoded
+    }
+
+    private func saturationAdjustedJPEG(_ data: Data, saturation: Float) throws -> Data {
+        guard let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
+            throw TestError.decoding
+        }
+        let output = image.applyingFilter("CIColorControls", parameters: [
+            kCIInputSaturationKey: saturation
+        ]).cropped(to: image.extent)
         let context = CIContext(options: [
             .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
             .outputColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!

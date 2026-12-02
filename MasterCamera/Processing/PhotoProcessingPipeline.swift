@@ -127,7 +127,8 @@ final class PhotoProcessingPipeline {
         )
         let initialRegionalExecutionDetails = renderer.regionalExecutionDetails(
             for: selectedDecision.recipe,
-            analysis: analysis
+            analysis: analysis,
+            adaptiveRegionalTonePlan: selectedDecision.adaptiveRegionalTonePlan
         ) + renderer.adaptiveRegionalExecutionDetails(
             analysis: analysis,
             plan: selectedDecision.adaptiveRegionalTonePlan
@@ -293,7 +294,8 @@ final class PhotoProcessingPipeline {
                 ),
                 regionalExecutionDetails: renderer.regionalExecutionDetails(
                     for: finalEdit.recipe,
-                    analysis: finalEdit.analysis
+                    analysis: finalEdit.analysis,
+                    adaptiveRegionalTonePlan: finalDecision.adaptiveRegionalTonePlan
                 ) + renderer.adaptiveRegionalExecutionDetails(
                     analysis: finalEdit.analysis,
                     plan: finalDecision.adaptiveRegionalTonePlan
@@ -445,7 +447,8 @@ final class PhotoProcessingPipeline {
         }
         let bRegionalExecution = renderer.regionalExecutionDetails(
             for: finalRecipe,
-            analysis: finalAnalysis
+            analysis: finalAnalysis,
+            adaptiveRegionalTonePlan: finalDecision.adaptiveRegionalTonePlan
         )
         var bStates: [DiagnosticCandidateState] = [.planned, .executed]
         var bFallback: [String] = []
@@ -1159,7 +1162,8 @@ final class PhotoProcessingPipeline {
             phase = "qualityEvaluation"
             let initialRegionalExecution = renderer.regionalExecutionDetails(
                 for: decision.recipe,
-                analysis: analysis
+                analysis: analysis,
+                adaptiveRegionalTonePlan: decision.adaptiveRegionalTonePlan
             ) + renderer.adaptiveRegionalExecutionDetails(
                 analysis: analysis,
                 plan: decision.adaptiveRegionalTonePlan
@@ -1226,7 +1230,8 @@ final class PhotoProcessingPipeline {
                     )
                     let feedbackRegionalExecution = renderer.regionalExecutionDetails(
                         for: resolvedFeedbackRecipe,
-                        analysis: analysis
+                        analysis: analysis,
+                        adaptiveRegionalTonePlan: resolvedFeedbackPlan
                     ) + renderer.adaptiveRegionalExecutionDetails(
                         analysis: analysis,
                         plan: resolvedFeedbackPlan
@@ -1301,7 +1306,8 @@ final class PhotoProcessingPipeline {
             )
             let regionalExecution = renderer.regionalExecutionDetails(
                 for: selectedRecipe,
-                analysis: analysis
+                analysis: analysis,
+                adaptiveRegionalTonePlan: selectedRegionalPlan
             ) + adaptiveRegionalExecution
             let relationshipDiagnosis = problemDetector.structuredDiagnosis(
                 in: analysis,
@@ -1529,7 +1535,8 @@ final class PhotoProcessingPipeline {
             renderedData = initialData
             let initialRegionalExecution = renderer.regionalExecutionDetails(
                 for: decision.recipe,
-                analysis: analysis
+                analysis: analysis,
+                adaptiveRegionalTonePlan: decision.adaptiveRegionalTonePlan
             ) + renderer.adaptiveRegionalExecutionDetails(
                 analysis: analysis,
                 plan: decision.adaptiveRegionalTonePlan
@@ -1575,7 +1582,8 @@ final class PhotoProcessingPipeline {
                     )
                     let feedbackExecution = renderer.regionalExecutionDetails(
                         for: feedbackRecipe,
-                        analysis: analysis
+                        analysis: analysis,
+                        adaptiveRegionalTonePlan: decision.adaptiveRegionalTonePlan
                     ) + renderer.adaptiveRegionalExecutionDetails(
                         analysis: analysis,
                         plan: decision.adaptiveRegionalTonePlan
@@ -1641,7 +1649,8 @@ final class PhotoProcessingPipeline {
 
             let regionalExecution = renderer.regionalExecutionDetails(
                 for: selectedRecipe,
-                analysis: analysis
+                analysis: analysis,
+                adaptiveRegionalTonePlan: decision.adaptiveRegionalTonePlan
             ) + renderer.adaptiveRegionalExecutionDetails(
                 analysis: analysis,
                 plan: decision.adaptiveRegionalTonePlan
@@ -2304,7 +2313,8 @@ final class PhotoProcessingPipeline {
                 )
                 let executionDetails = renderer.regionalExecutionDetails(
                     for: plan.recipe,
-                    analysis: analysis
+                    analysis: analysis,
+                    adaptiveRegionalTonePlan: decision.adaptiveRegionalTonePlan
                 ) + renderer.adaptiveRegionalExecutionDetails(
                     analysis: analysis,
                     plan: decision.adaptiveRegionalTonePlan
@@ -2556,7 +2566,8 @@ final class PhotoProcessingPipeline {
                 )
                 let executionDetails = renderer.regionalExecutionDetails(
                     for: feedback.recipe,
-                    analysis: analysis
+                    analysis: analysis,
+                    adaptiveRegionalTonePlan: adaptiveRegionalTonePlan
                 ) + renderer.adaptiveRegionalExecutionDetails(
                     analysis: analysis,
                     plan: adaptiveRegionalTonePlan
@@ -2645,7 +2656,8 @@ final class PhotoProcessingPipeline {
             )
             let correctiveRegionalExecutionDetails = renderer.regionalExecutionDetails(
                 for: correctiveRecipe,
-                analysis: analysis
+                analysis: analysis,
+                adaptiveRegionalTonePlan: adaptiveRegionalTonePlan
             ) + renderer.adaptiveRegionalExecutionDetails(
                 analysis: analysis,
                 plan: adaptiveRegionalTonePlan

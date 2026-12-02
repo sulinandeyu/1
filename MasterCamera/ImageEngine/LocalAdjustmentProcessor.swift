@@ -35,12 +35,6 @@ final class LocalAdjustmentProcessor {
         recipe: AutomaticEditingRecipe
     ) -> CIImage {
         guard let analysis else { return image }
-        // Region masks from a general scene model may overlap hair or skin. If a photo
-        // contains a face but Vision cannot provide a reliable whole-person exclusion
-        // mask, disable these local scene edits instead of risking a disguised beauty edit.
-        if analysis.faceCount > 0, analysis.personMask?.isValid != true {
-            return image
-        }
         var output = image
 
         let candidates: [TreatmentRegion] = [
@@ -66,9 +60,6 @@ final class LocalAdjustmentProcessor {
         analysis: PhotoAnalysis,
         recipe: AutomaticEditingRecipe
     ) -> CIImage {
-        if analysis.faceCount > 0, analysis.personMask?.isValid != true {
-            return image
-        }
         let photoMask: NormalizedPhotoMask?
         switch region {
         case .subject: photoMask = analysis.salientSubjectMask
@@ -100,10 +91,7 @@ final class LocalAdjustmentProcessor {
         recipe: AutomaticEditingRecipe
     ) -> [String] {
         guard let analysis else { return ["区域精修：跳过（无分析结果）"] }
-        let blocksSemanticRegions = analysis.faceCount > 0 && analysis.personMask?.isValid != true
-        let semanticDetails = blocksSemanticRegions
-            ? ["显著主体：跳过（人物保护）", "植被：跳过（人物保护）", "水面：跳过（人物保护）", "建筑：跳过（人物保护）", "地面/道路：跳过（人物保护）"]
-            : [
+        let semanticDetails = [
                 executionDetail(
                     name: "显著主体",
                     region: .subject,
@@ -152,9 +140,6 @@ final class LocalAdjustmentProcessor {
         adjustments: [ManualRegionalToneAdjustment]
     ) -> CIImage {
         guard let analysis, !adjustments.isEmpty else { return image }
-        if analysis.faceCount > 0, analysis.personMask?.isValid != true {
-            return image
-        }
         var output = image
         for requested in adjustments {
             let adjustment = requested.diagnosticClamped()
@@ -184,9 +169,6 @@ final class LocalAdjustmentProcessor {
         adjustments: [ManualRegionalToneAdjustment]
     ) -> [String] {
         guard let analysis else { return ["M 区域影调：跳过（无分析结果）"] }
-        if analysis.faceCount > 0, analysis.personMask?.isValid != true {
-            return ["M 区域影调：跳过（人物保护缺少可靠整人物蒙版）"]
-        }
         return adjustments.map { requested in
             let adjustment = requested.diagnosticClamped()
             let name = manualDisplayName(for: requested.region)
@@ -299,9 +281,6 @@ final class LocalAdjustmentProcessor {
             || recipe.skyHighlightAmount < 0.999
             || abs(recipe.skySaturation - 1) > 0.001
         guard requested else { return "天空：跳过（配方未请求天空调整）" }
-        if analysis.faceCount > 0, analysis.personMask?.isValid != true {
-            return "天空：跳过（人物保护缺少可靠整人物蒙版）"
-        }
         guard let mask = analysis.skyMask, mask.isValid else { return "天空：跳过（无有效蒙版）" }
         guard isUsableRegionMask(mask) else {
             return String(format: "天空：跳过（覆盖率 %.2f%% 不可靠）", mask.activeCoverage * 100)

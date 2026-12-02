@@ -71,6 +71,7 @@ final class CoreImageRenderer {
             recipe: recipe,
             analysis: analysis,
             maximumLongEdge: maximumLongEdge,
+            enableAutomaticRegionalAdjustments: adaptiveRegionalTonePlan == nil,
             manualRegionalToneAdjustments: adaptiveRegionalTonePlan?.adjustments ?? []
         )
         return try evaluationJPEG(from: result.finalImage)
@@ -90,6 +91,7 @@ final class CoreImageRenderer {
             recipe: recipe,
             analysis: analysis,
             maximumLongEdge: 960,
+            enableAutomaticRegionalAdjustments: adaptiveRegionalTonePlan == nil,
             manualRegionalToneAdjustments: adaptiveRegionalTonePlan?.adjustments ?? []
         )
         return result.stages.compactMap { name, image in
@@ -208,6 +210,7 @@ final class CoreImageRenderer {
             data: data,
             recipe: recipe,
             analysis: analysis,
+            enableAutomaticRegionalAdjustments: adaptiveRegionalTonePlan == nil,
             manualRegionalToneAdjustments: adaptiveRegionalTonePlan?.adjustments ?? []
         )
         let finished = result.finalImage
@@ -711,9 +714,13 @@ final class CoreImageRenderer {
 
     func regionalExecutionDetails(
         for recipe: AutomaticEditingRecipe,
-        analysis: PhotoAnalysis?
+        analysis: PhotoAnalysis?,
+        adaptiveRegionalTonePlan: AdaptiveRegionalTonePlan? = nil
     ) -> [String] {
-        localAdjustmentProcessor.regionalExecutionDetails(
+        if adaptiveRegionalTonePlan != nil {
+            return ["旧区域自动调整：跳过（显式逐图区域计划接管，防止同一区域重复处理）"]
+        }
+        return localAdjustmentProcessor.regionalExecutionDetails(
             analysis: analysis,
             recipe: recipe
         )
