@@ -2392,7 +2392,7 @@ final class PhotoProcessingPipeline {
                 )
                 evaluations.append(evaluation)
                 AppLogger.imageEngine.info(
-                    "候选 \(plan.intent.rawValue, privacy: .public)：status=\(status.rawValue, privacy: .public) score=\(score) improvement=\(improvement) target=\(targetAttainment) targetProgress=\(targetProgress) subject=\(aestheticProgress.subjectPriority) harmony=\(aestheticProgress.regionalHarmony) preservation=\(preservation) colorRisk=\(quality.colorIntegrity.riskPenalty) weakPenalty=\(insufficientImprovementPenalty) intentPenalty=\(photographicIntentUnfulfilledPenalty) duration=\(duration)ms recipe=\(plan.recipe.traceSummary, privacy: .public)"
+                    "候选 \(plan.intent.rawValue, privacy: .public)：status=\(status.rawValue, privacy: .public) issues=\(quality.issues.map(\.rawValue).joined(separator: ","), privacy: .public) score=\(score) improvement=\(improvement) target=\(targetAttainment) targetProgress=\(targetProgress) subject=\(aestheticProgress.subjectPriority) harmony=\(aestheticProgress.regionalHarmony) preservation=\(preservation) colorRisk=\(quality.colorIntegrity.riskPenalty) weakPenalty=\(insufficientImprovementPenalty) intentPenalty=\(photographicIntentUnfulfilledPenalty) duration=\(duration)ms recipe=\(plan.recipe.traceSummary, privacy: .public)"
                 )
             } catch {
                 let duration = Self.milliseconds(ProcessInfo.processInfo.systemUptime - start)
