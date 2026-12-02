@@ -241,7 +241,6 @@ final class CoreImageRendererHostedTests: XCTestCase {
             referenceMatcher: nil
         ).process(input)
         let currentImpact = meanAbsoluteDifference(source, current.editedImageData)
-        let legacyImpact = meanAbsoluteDifference(source, legacy.editedImageData)
 
         XCTAssertEqual(
             ProcessingConfiguration.current.productionAutomaticEditMode,
@@ -253,11 +252,22 @@ final class CoreImageRendererHostedTests: XCTestCase {
         )
         XCTAssertNotEqual(current.qualityCheck?.status, .failed)
         XCTAssertGreaterThan(currentImpact, 0.006)
+        // Pixel-distance magnitude is not a photography-quality score.  The
+        // rollback recipe can move farther from the source by crushing the
+        // frame, so require a substantive current edit, a genuinely different
+        // result from rollback, and preservation of usable shadow structure.
         XCTAssertGreaterThan(
-            currentImpact,
-            legacyImpact + 0.002,
-            "The normal-shutter master must not collapse to the former near-neutral indoor edit."
+            meanAbsoluteDifference(current.editedImageData, legacy.editedImageData),
+            0.02,
+            "The normal-shutter master must not collapse to the rollback pixels."
         )
+        XCTAssertGreaterThan(
+            current.qualityCheck?.measuredAnalysis.averageLuminance ?? 0,
+            (legacy.qualityCheck?.measuredAnalysis.averageLuminance ?? 0) + 0.05,
+            "A larger rollback delta caused by crushed shadows is not a stronger photographic result."
+        )
+        XCTAssertFalse(current.qualityCheck?.issues.contains(.crushedShadows) ?? true)
+        XCTAssertFalse(current.qualityCheck?.issues.contains(.abnormalBlackCoverage) ?? true)
         XCTAssertFalse(
             current.processingDiagnostics?.candidateEvaluations.contains { $0.status == .skipped } ?? true,
             "The photographic master must evaluate every substantive low-resolution candidate."
