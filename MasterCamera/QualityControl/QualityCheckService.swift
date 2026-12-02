@@ -443,6 +443,12 @@ final class QualityCheckService {
             return luminance(rgb(at: index, in: editedPixels))
                 - luminance(rgb(at: index, in: originalPixels))
         }
+        func horizontalDeltaGradient(x0: Int, x1: Int, y: Int) -> Float {
+            abs(luminanceDelta(x: x0, y: y) - luminanceDelta(x: x1, y: y))
+        }
+        func verticalDeltaGradient(x: Int, y0: Int, y1: Int) -> Float {
+            abs(luminanceDelta(x: x, y: y0) - luminanceDelta(x: x, y: y1))
+        }
 
         var total: Float = 0
         var count: Float = 0
@@ -450,11 +456,25 @@ final class QualityCheckService {
             for x in 0..<width {
                 let active = isActive(x: x, y: y)
                 if x + 1 < width, active != isActive(x: x + 1, y: y) {
-                    total += abs(luminanceDelta(x: x, y: y) - luminanceDelta(x: x + 1, y: y))
+                    let boundaryJump = horizontalDeltaGradient(x0: x, x1: x + 1, y: y)
+                    let before = x > 0 ? horizontalDeltaGradient(x0: x - 1, x1: x, y: y) : 0
+                    let after = x + 2 < width
+                        ? horizontalDeltaGradient(x0: x + 1, x1: x + 2, y: y)
+                        : 0
+                    // A global nonlinear curve can legitimately change at a
+                    // semantic/content boundary. Count only the discontinuity
+                    // unique to the mask edge, beyond the local response on
+                    // either side. A hard regional seam remains fully visible.
+                    total += max(0, boundaryJump - max(before, after))
                     count += 1
                 }
                 if y + 1 < height, active != isActive(x: x, y: y + 1) {
-                    total += abs(luminanceDelta(x: x, y: y) - luminanceDelta(x: x, y: y + 1))
+                    let boundaryJump = verticalDeltaGradient(x: x, y0: y, y1: y + 1)
+                    let before = y > 0 ? verticalDeltaGradient(x: x, y0: y - 1, y1: y) : 0
+                    let after = y + 2 < height
+                        ? verticalDeltaGradient(x: x, y0: y + 1, y1: y + 2)
+                        : 0
+                    total += max(0, boundaryJump - max(before, after))
                     count += 1
                 }
             }

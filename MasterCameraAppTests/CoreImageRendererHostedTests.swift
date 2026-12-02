@@ -459,6 +459,38 @@ final class CoreImageRendererHostedTests: XCTestCase {
         )
     }
 
+    func testMaskBoundaryMetricRejectsOnlyEdgeSpecificDiscontinuity() throws {
+        let source = try productionJPEG(width: 176, height: 128, variant: .indoorNeutral)
+        let analysis = productionRegionalAnalysis()
+        let service = QualityCheckService()
+
+        let globalTone = try exposureAdjustedJPEG(source, ev: -0.55)
+        let globalResult = try service.check(
+            originalData: source,
+            editedData: globalTone,
+            sourceAnalysis: analysis,
+            expectedRegions: [.ground],
+            regionalExecutionDetails: ["地面/道路：已执行（全局非线性响应对照）"]
+        )
+        XCTAssertFalse(
+            globalResult.issues.contains(.localMaskBoundaryArtifact),
+            "A continuous global tone response must not be attributed to the semantic mask boundary."
+        )
+
+        let hardSeam = try hardGroundExposureJPEG(source, ev: -1.5)
+        let seamResult = try service.check(
+            originalData: source,
+            editedData: hardSeam,
+            sourceAnalysis: analysis,
+            expectedRegions: [.ground],
+            regionalExecutionDetails: ["地面/道路：已执行（硬边故障注入）"]
+        )
+        XCTAssertTrue(
+            seamResult.issues.contains(.localMaskBoundaryArtifact),
+            "A hard exposure seam aligned with the executed mask must remain a critical rendering failure."
+        )
+    }
+
     func testRejectedFormalBCandidateExportsExactPixelsWithoutBecomingDeliverableB() throws {
         let source = try productionJPEG(width: 176, height: 128, variant: .roadVehicle)
         let rejected = try exposureAdjustedJPEG(source, ev: -1.0)
@@ -802,6 +834,38 @@ final class CoreImageRendererHostedTests: XCTestCase {
         filter.setValue(image, forKey: kCIInputImageKey)
         filter.setValue(ev, forKey: kCIInputEVKey)
         let output = filter.outputImage!.cropped(to: image.extent)
+        let context = CIContext(options: [
+            .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
+            .outputColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!
+        ])
+        guard let encoded = context.jpegRepresentation(
+            of: output,
+            colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
+            options: [:]
+        ) else { throw TestError.encoding }
+        return encoded
+    }
+
+    private func hardGroundExposureJPEG(_ data: Data, ev: Float) throws -> Data {
+        guard let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
+            throw TestError.decoding
+        }
+        let adjusted = image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: ev])
+        let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1))
+            .cropped(to: image.extent)
+        let lowerHalf = CGRect(
+            x: image.extent.minX,
+            y: image.extent.minY,
+            width: image.extent.width,
+            height: image.extent.height * 0.5
+        )
+        let white = CIImage(color: CIColor(red: 1, green: 1, blue: 1, alpha: 1))
+            .cropped(to: lowerHalf)
+        let mask = white.composited(over: black).cropped(to: image.extent)
+        let output = adjusted.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: image,
+            kCIInputMaskImageKey: mask
+        ]).cropped(to: image.extent)
         let context = CIContext(options: [
             .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
             .outputColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!
