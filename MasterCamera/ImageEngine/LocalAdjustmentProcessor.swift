@@ -415,7 +415,17 @@ final class LocalAdjustmentProcessor {
             return scaled.cropped(to: extent)
         }
 
-        let radius = min(max(extent.width, extent.height) * 0.006, 18)
+        // The semantic masks are often much smaller than the render target. A
+        // radius derived only from output size becomes sub-pixel on candidate
+        // previews, so a hard low-resolution mask edge survives the blend and
+        // can become a real luminance seam. Feather by both output scale and
+        // the size of one source-mask cell; this changes mask transition math,
+        // not the requested photographic adjustment strength.
+        let sourceCellSize = min(scaleX, scaleY)
+        let radius = min(
+            max(max(extent.width, extent.height) * 0.006, sourceCellSize * 0.5),
+            18
+        )
         blur.setValue(scaled.clampedToExtent(), forKey: kCIInputImageKey)
         blur.setValue(radius, forKey: kCIInputRadiusKey)
         return blur.outputImage?.cropped(to: extent) ?? scaled.cropped(to: extent)
