@@ -172,16 +172,25 @@ final class QualityCheckService {
                 ("水面：已执行", sourceAnalysis.waterMask),
                 ("建筑：已执行", sourceAnalysis.architectureMask)
             ]
-            let masks: [NormalizedPhotoMask] = executedMasks.compactMap { item -> NormalizedPhotoMask? in
+            let scoredMasks: [(name: String, score: Float)] = executedMasks.compactMap { item -> (String, Float)? in
                 let (prefix, mask) = item
                 guard regionalExecutionDetails.contains(where: { $0.hasPrefix(prefix) }) else {
                     return nil
                 }
-                return mask
+                guard let mask else { return nil }
+                return (prefix, maskBoundaryArtifactScore(original: originalImage, edited: editedImage, mask: mask))
             }
-            let boundaryScore = masks
-                .map { maskBoundaryArtifactScore(original: originalImage, edited: editedImage, mask: $0) }
+            let boundaryScore = scoredMasks
+                .map(\.score)
                 .max() ?? 0
+            if !scoredMasks.isEmpty {
+                let evidence = scoredMasks
+                    .map { String(format: "%@=%.5f", $0.name, $0.score) }
+                    .joined(separator: ",")
+                AppLogger.imageEngine.info(
+                    "局部蒙版边界实测：\(evidence, privacy: .public) threshold=0.07500"
+                )
+            }
             if boundaryScore > 0.075 {
                 issues.append(.localMaskBoundaryArtifact)
             }
