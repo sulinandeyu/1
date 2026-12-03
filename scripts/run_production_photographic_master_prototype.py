@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the production-B photographic-master contract on four local photos.
+"""Render the production-B photographic-master contract on local validation photos.
 
 This is a Windows projection of the production parameter contract.  It uses
 the same operator order as PT-LEARN-007, but it is not Apple Core Image proof.
@@ -34,7 +34,8 @@ from PhotographyInverseSolver.cross_platform_oracle_contract import (
 
 SOURCE_ROOT = ROOT / "output" / "adobe_workflow_automation" / "20261127"
 MASK_ROOT = ROOT / "output" / "visual_photography_director_v1" / "01_scene_understanding"
-OUTPUT_ROOT = ROOT / "output" / "pt_parameter_freedom_001_20261201"
+BLIND_ROOT = ROOT / "output" / "auto_enhancement_benchmark_v1" / "blind_assets"
+OUTPUT_ROOT = ROOT / "output" / "pt_autophotography_003_20261203"
 SCENES = {
     "autumn_street": {
         "source": SOURCE_ROOT / "autumn_street" / "A_source_exact_copy.jpg",
@@ -53,6 +54,14 @@ SCENES = {
     },
     "overcast_trees": {
         "source": SOURCE_ROOT / "overcast_trees" / "A_source_exact_copy.jpg",
+        "target": None,
+        "mask_folder": None,
+    },
+    # Held-out from the four scenes used while correcting the objective.  The
+    # same A-only contract runs unchanged; the name is output bookkeeping, not
+    # a solver input or a scene preset.
+    "persimmon_courtyard_holdout": {
+        "source": BLIND_ROOT / "persimmon_courtyard" / "original.png",
         "target": None,
         "mask_folder": None,
     },
@@ -95,6 +104,41 @@ def analyse(encoded: np.ndarray) -> dict:
     neutral = saturation < 0.10
     neutral_rgb = sample[neutral].mean(axis=0) if np.any(neutral) else sample.mean(axis=(0, 1))
     p = np.quantile(luma, [0.01, 0.05, 0.10, 0.50, 0.90, 0.95, 0.99])
+    tonal_color = []
+    for zone_name, zone_mask in (
+        ("shadows", luma < 0.30),
+        ("midtones", (luma >= 0.30) & (luma < 0.72)),
+        ("highlights", luma >= 0.72),
+    ):
+        zone_count = max(1, int(np.count_nonzero(zone_mask)))
+        zone_neutral = zone_mask & (saturation <= 0.075) & (luma >= 0.12) & (luma <= 0.92)
+        neutral_count = int(np.count_nonzero(zone_neutral))
+        zone_rgb = sample[zone_neutral].mean(axis=0) if neutral_count else np.zeros(3, np.float32)
+        zone_hues = [float(np.mean(zone_mask & chromatic & (hue_distance[..., index] < 0.075))) for index in range(8)]
+        neutral_coverage = neutral_count / zone_count
+        tonal_color.append({
+            "name": zone_name,
+            "pixel_coverage": float(np.mean(zone_mask)),
+            "average_luminance": float(luma[zone_mask].mean()) if np.any(zone_mask) else 0.0,
+            "average_saturation": float(saturation[zone_mask].mean()) if np.any(zone_mask) else 0.0,
+            "hue_ratios": zone_hues,
+            "neutral_coverage": neutral_coverage,
+            "neutral_warm_bias": float(zone_rgb[0] - zone_rgb[2]),
+            "neutral_green_bias": float(zone_rgb[1] - (zone_rgb[0] + zone_rgb[2]) * 0.5),
+            "neutral_confidence": clamp(neutral_coverage / 0.08, 0.0, 1.0),
+        })
+    three_by_three = []
+    for row in range(3):
+        for column in range(3):
+            ys = slice(row * sample.shape[0] // 3, (row + 1) * sample.shape[0] // 3)
+            xs = slice(column * sample.shape[1] // 3, (column + 1) * sample.shape[1] // 3)
+            zone = sample[ys, xs]
+            three_by_three.append([
+                float(np.mean(zone[..., 0] - zone[..., 2])),
+                float(np.mean(zone[..., 1] - (zone[..., 0] + zone[..., 2]) * 0.5)),
+            ])
+    spatial_color_variance = float(np.sqrt(np.var(np.asarray(three_by_three), axis=0).sum()))
+    ranked_hues = np.argsort(np.asarray(ratios))[::-1]
     return {
         "width": width,
         "height": height,
@@ -109,6 +153,11 @@ def analyse(encoded: np.ndarray) -> dict:
         "neutral_coverage": float(np.mean(neutral)),
         "neutral_rgb": [float(value) for value in neutral_rgb],
         "hue_ratios": ratios,
+        "tonal_color_zones": tonal_color,
+        "primary_hue_index": int(ranked_hues[0]) if sum(ratios) > 0 else None,
+        "secondary_hue_index": int(ranked_hues[1]) if sum(ratios) > 0 else None,
+        "palette_separation": float(ratios[int(ranked_hues[1])] / max(1e-6, sum(ratios))),
+        "spatial_color_variance": spatial_color_variance,
     }
 
 
@@ -551,6 +600,155 @@ def make_target_exploration_contracts(
     return current, contracts, evidence
 
 
+def make_joint_autophotography_contracts(
+    measurement: dict,
+    regions: dict,
+) -> tuple[dict, dict[str, dict], dict[str, dict]]:
+    """PT-AUTOPHOTOGRAPHY-003 Windows projection of joint production targets.
+
+    Object hue coverage only controls HSL palette density. Tonal RGB vectors are
+    derived exclusively from low-chroma evidence inside each luminance zone.
+    This mirrors the Swift data contract but remains non-Apple evidence.
+    """
+    p01, p05, p10, p50, p90, p95, p99 = measurement["luminance_quantiles"]
+    average = measurement["average_luminance"]
+    spread = measurement["contrast_p90_p10"]
+    noise_proxy = clamp(measurement["black_ratio"] * 2.2 + measurement["shadow_ratio"] * 0.18, 0, 0.38)
+    noise_headroom = clamp(1 - noise_proxy * 1.8, 0.32, 1)
+    shadow_headroom = clamp((p10 - 0.025) / 0.19, 0, 1)
+    highlight_demand = clamp(max(0, p95 - 0.82) * 1.4 + measurement["highlight_ratio"] * 0.55, 0, 1)
+    spatial_evidence = clamp(abs(p50 - average) * 2 + max(0, spread - 0.34) * 0.75, 0, 1)
+    structural_demand = (
+        max(0, p50 - 0.38) * 0.52
+        + max(0, 0.64 - spread) * 0.34
+        + spatial_evidence * 0.22
+        + shadow_headroom * 0.12
+    ) * noise_headroom
+    range_opening = clamp(
+        max(0, measurement["shadow_ratio"] - measurement["black_ratio"] - 0.05)
+        * 1.6 * noise_headroom,
+        0,
+        1,
+    )
+    palette_evidence = clamp(
+        measurement["palette_separation"] * 1.45
+        + measurement["spatial_color_variance"] * 2.2
+        + sum(measurement["hue_ratios"]) * 0.22,
+        0,
+        1,
+    )
+
+    reliable_zones = [
+        zone for zone in measurement["tonal_color_zones"]
+        if zone["neutral_coverage"] >= 0.012 and zone["neutral_confidence"] >= 0.48
+    ]
+    reliable_weight = sum(zone["neutral_coverage"] for zone in reliable_zones)
+    global_warm = sum(zone["neutral_warm_bias"] * zone["neutral_coverage"] for zone in reliable_zones) / max(1e-6, reliable_weight)
+    global_green = sum(zone["neutral_green_bias"] * zone["neutral_coverage"] for zone in reliable_zones) / max(1e-6, reliable_weight)
+
+    def cast_vector(zone: dict) -> tuple[np.ndarray, float]:
+        if zone["neutral_coverage"] < 0.012 or zone["neutral_confidence"] < 0.48:
+            return np.zeros(3, np.float32), 0.0
+        if len(reliable_zones) < 2:
+            return np.zeros(3, np.float32), 0.0
+        warm = zone["neutral_warm_bias"] - global_warm
+        green = zone["neutral_green_bias"] - global_green
+        magnitude = math.sqrt(warm * warm + green * green)
+        if magnitude <= 0.012:
+            return np.zeros(3, np.float32), 0.0
+        direction = np.asarray([-warm, -green, warm], np.float32) / max(0.012, magnitude)
+        return np.clip(direction, -1, 1), clamp(magnitude / 0.09 * zone["neutral_confidence"], 0, 1)
+
+    # Aggregate luminance zones may contain different materials (for example
+    # bright sky versus midtone foliage). Their colour difference is diagnostic
+    # only and cannot drive RGB/three-way grading without same-material or
+    # reliable local-illumination evidence. Global cast belongs to WB.
+    zone_vectors = [(np.zeros(3, np.float32), 0.0) for _ in measurement["tonal_color_zones"]]
+    hue = measurement["hue_ratios"]
+    primary = measurement["primary_hue_index"]
+    secondary = measurement["secondary_hue_index"]
+    semantic_coverage = sum(value["coverage"] for key, value in regions.items() if key in {"ground", "vegetation", "sky", "architecture"})
+
+    def contract(depth_scale: float, color_scale: float, spatial_scale: float, shadow_open_scale: float) -> dict:
+        p = identity_contract()
+        target_average = clamp(
+            average - structural_demand * depth_scale * 0.34
+            + range_opening * shadow_open_scale * 0.12,
+            0.02,
+            0.98,
+        )
+        p["exposure_ev"] = clamp(math.log2(target_average / max(0.02, average)), -10, 10)
+        depth = structural_demand * depth_scale
+        p["master_curve"] = [
+            0.0,
+            clamp(0.08 - depth * 0.12 + range_opening * shadow_open_scale * 0.08, 0, 1),
+            clamp(0.22 - depth * 0.30 + range_opening * shadow_open_scale * 0.16, 0, 1),
+            clamp(0.50 - depth * 0.22 + range_opening * shadow_open_scale * 0.08, 0, 1),
+            clamp(0.72 + depth * 0.20 - highlight_demand * 0.05, 0, 1),
+            clamp(0.90 - highlight_demand * 0.09, 0, 1),
+            1.0,
+        ]
+        curve_share = 0.45
+        grade_share = 0.55
+        curves = np.repeat(ANCHORS[None, :], 3, axis=0)
+        grades = []
+        for zone_index, (direction, amount) in enumerate(zone_vectors):
+            amount *= color_scale
+            grades.append((direction * amount * grade_share).tolist())
+            anchor = (1, 3, 5)[zone_index]
+            curves[:, anchor] += direction * amount * curve_share
+        p["rgb_curves"] = np.clip(curves, 0, 1).tolist()
+        p["rgb_intensity"] = 1.0 if any(amount > 0 for _, amount in zone_vectors) else 0.0
+        p["tonal_grade"] = grades
+        hsl = np.zeros((8, 3), np.float32)
+        chromatic = max(0.01, sum(hue))
+        saturation_headroom = max(0, 0.48 - measurement["average_saturation"]) / 0.48
+        for index, coverage in enumerate(hue):
+            if coverage < 0.012:
+                continue
+            role = 1.0 if index == secondary else (0.55 if index == primary else 0.28)
+            hsl[index, 1] = palette_evidence * color_scale * clamp(coverage / chromatic, 0, 1) * role * saturation_headroom
+        p["hsl"] = hsl.tolist()
+        floor = max(0.012, p01 + noise_proxy * 0.08)
+        regional = []
+        ground = regions.get("ground")
+        vegetation = regions.get("vegetation")
+        if ground and ground["coverage"] >= 0.04:
+            target = clamp(ground["average_luminance"] - structural_demand * spatial_scale, floor, 1)
+            regional.append({"region": "ground", "exposure_ev": math.log2(max(0.02, target) / max(0.02, ground["average_luminance"])), "contrast": 1 + structural_demand * spatial_scale * 0.45, "saturation": 1.0})
+        if vegetation and vegetation["coverage"] >= 0.04:
+            lift = max(0, vegetation["average_saturation"] - measurement["average_saturation"]) * palette_evidence * 0.16
+            target = clamp(vegetation["average_luminance"] + lift - structural_demand * spatial_scale * 0.18, floor, 1)
+            regional.append({"region": "vegetation", "exposure_ev": math.log2(max(0.02, target) / max(0.02, vegetation["average_luminance"])), "contrast": 1 + structural_demand * spatial_scale * 0.28, "saturation": 1 + palette_evidence * color_scale * 0.12})
+        if not regional and range_opening > 0.01:
+            regional.append({"region": "shadow", "exposure_ev": range_opening * shadow_open_scale, "contrast": 1 + spatial_evidence * spatial_scale * 0.15, "saturation": 1.0})
+        if highlight_demand > 0.01:
+            regional.append({"region": "highlight", "exposure_ev": -highlight_demand * 0.32, "contrast": 1 - highlight_demand * 0.08, "saturation": 1.0})
+        p["regional"] = regional
+        return p
+
+    contracts = {
+        "joint_balanced": contract(0.82, 0.82, 0.72, 0.82),
+        "joint_depth": contract(1.18, 0.78, 1.12, 0.62),
+        "joint_open_hierarchy": contract(0.72, 1.08, 1.02, 1.20),
+    }
+    evidence = {
+        key: {
+            "objective": "joint tone + palette + tonal-zone cast + spatial hierarchy",
+            "structural_demand": structural_demand,
+            "palette_evidence": palette_evidence,
+            "zone_cast_vectors": [
+                {"direction": direction.tolist(), "amount": amount}
+                for direction, amount in zone_vectors
+            ],
+            "semantic_coverage": semantic_coverage,
+            "uses_object_hue_as_illuminant": False,
+        }
+        for key in contracts
+    }
+    return contracts["joint_balanced"], contracts, evidence
+
+
 def render_tiled(encoded: np.ndarray, masks: dict[str, np.ndarray], params: dict, rows: int = 192) -> np.ndarray:
     output = np.empty_like(encoded, dtype=np.float32)
     for start in range(0, encoded.shape[0], rows):
@@ -613,7 +811,7 @@ def main() -> int:
     overview_panels = []
     report = {
         "status": "WINDOWS_CONTRACT_PROJECTION_NOT_APPLE_CORE_IMAGE",
-        "rule_ids": ["PT-PRODUCTION-001", "PT-RENDER-001", "PT-AUTOCOLOR-001", "PT-PARAMETER-FREEDOM-001"],
+        "rule_ids": ["PT-PRODUCTION-001", "PT-RENDER-001", "PT-PARAMETER-FREEDOM-001", "PT-AUTOPHOTOGRAPHY-003"],
         "target_usage": "T is post-hoc evaluation only; it is not supplied to analysis or parameter solving.",
         "scenes": {},
     }
@@ -632,7 +830,7 @@ def main() -> int:
         masks.update(semantic)
         regions = mask_statistics(source, masks)
         old_contract = make_old_contract(measurement)
-        current_contract, candidate_contracts, decision_evidence = make_target_exploration_contracts(
+        current_contract, candidate_contracts, decision_evidence = make_joint_autophotography_contracts(
             measurement, regions
         )
         old = render_tiled(source, masks, old_contract)
@@ -653,9 +851,9 @@ def main() -> int:
         contact_inputs = [
             ("A original", a_path),
             ("CURRENT B projection", current_path),
-            ("C1 tonal architecture", candidate_paths["tonal_architecture"]),
-            ("C2 color relationship", candidate_paths["color_relationship"]),
-            ("C3 spatial hierarchy", candidate_paths["spatial_hierarchy"]),
+            ("C1 joint balanced", candidate_paths["joint_balanced"]),
+            ("C2 joint depth", candidate_paths["joint_depth"]),
+            ("C3 joint open hierarchy", candidate_paths["joint_open_hierarchy"]),
         ]
         candidate_metrics = {
             identifier: metric_summary(source, pixels)
@@ -675,22 +873,16 @@ def main() -> int:
             if distinct_pairs >= 2
             else "candidate_generation_failed_insufficient_exploration"
         )
-        # A provisional engineering choice only. It favours objective-specific
-        # structure while rejecting endpoint damage; it is not an aesthetic score.
+        # One comparable engineering proxy for every joint candidate. It only
+        # screens endpoint damage and target organization; human aesthetics stay pending.
         eligible = []
         for identifier, metrics in candidate_metrics.items():
             endpoint_damage = max(0, metrics["black_ratio_after"] - metrics["black_ratio_before"] - 0.025) + max(
                 0, metrics["white_ratio_after"] - metrics["white_ratio_before"] - 0.018
             )
             technical_failure = metrics["saturation_after"] > 0.62
-            if identifier == "tonal_architecture":
-                objective_signal = abs(metrics["contrast_after"] - metrics["contrast_before"])
-            elif identifier == "color_relationship":
-                objective_signal = abs(metrics["saturation_after"] - metrics["saturation_before"])
-            else:
-                objective_signal = (
-                    0.03 if decision_evidence[identifier]["semantic_regions_executed"] else 0.0
-                )
+            target_contrast = clamp(measurement["contrast_p90_p10"] + decision_evidence[identifier]["structural_demand"] * 0.35, 0, 1)
+            objective_signal = 1 - abs(metrics["contrast_after"] - target_contrast)
             if not technical_failure:
                 eligible.append((objective_signal - endpoint_damage * 4, identifier, endpoint_damage))
         if not eligible:
@@ -700,7 +892,35 @@ def main() -> int:
         selected = rendered_candidates[selected_identifier]
         selected_path = scene_dir / "SELECTED_provisional_windows.jpg"
         save_jpeg(selected_path, selected)
+        selected_contract = candidate_contracts[selected_identifier]
+        tone_only_contract = deepcopy(selected_contract)
+        tone_only_contract["rgb_curves"] = identity_contract()["rgb_curves"]
+        tone_only_contract["rgb_intensity"] = 0.0
+        tone_only_contract["hsl"] = identity_contract()["hsl"]
+        tone_only_contract["tonal_grade"] = identity_contract()["tonal_grade"]
+        color_only_contract = identity_contract()
+        color_only_contract["rgb_curves"] = selected_contract["rgb_curves"]
+        color_only_contract["rgb_intensity"] = selected_contract["rgb_intensity"]
+        color_only_contract["hsl"] = selected_contract["hsl"]
+        color_only_contract["tonal_grade"] = selected_contract["tonal_grade"]
+        local_only_contract = identity_contract()
+        local_only_contract["regional"] = deepcopy(selected_contract["regional"])
+        ablation_contracts = {
+            "tone_only": tone_only_contract,
+            "color_only": color_only_contract,
+            "local_light_only": local_only_contract,
+        }
+        ablation_paths = {}
+        for identifier, contract in ablation_contracts.items():
+            path = scene_dir / f"ABLATION_{identifier}_windows.jpg"
+            save_jpeg(path, render_tiled(source, masks, contract))
+            ablation_paths[identifier] = path
         contact_inputs.append((f"SELECTED provisional: {selected_identifier}", selected_path))
+        contact_inputs.extend([
+            ("tone only", ablation_paths["tone_only"]),
+            ("color only", ablation_paths["color_only"]),
+            ("local light only", ablation_paths["local_light_only"]),
+        ])
         target_path = definition["target"]
         target_record = None
         if target_path is not None and target_path.exists():
@@ -725,9 +945,9 @@ def main() -> int:
         overview_panels.extend([
             (f"{scene} A", a_path),
             (f"{scene} CURRENT", current_path),
-            (f"{scene} C1", candidate_paths["tonal_architecture"]),
-            (f"{scene} C2", candidate_paths["color_relationship"]),
-            (f"{scene} C3", candidate_paths["spatial_hierarchy"]),
+            (f"{scene} C1", candidate_paths["joint_balanced"]),
+            (f"{scene} C2", candidate_paths["joint_depth"]),
+            (f"{scene} C3", candidate_paths["joint_open_hierarchy"]),
             (f"{scene} SELECTED", selected_path),
         ])
         scene_report = {
@@ -737,6 +957,7 @@ def main() -> int:
             "old_contract": old_contract,
             "current_contract": current_contract,
             "candidate_contracts": candidate_contracts,
+            "ablation_contracts": ablation_contracts,
             "decision_evidence": decision_evidence,
             "old_metrics": metric_summary(source, old),
             "current_metrics": metric_summary(source, current),
@@ -757,7 +978,7 @@ def main() -> int:
             json.dumps(scene_report, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         report["scenes"][scene] = scene_report
-    make_contact(overview_panels, OUTPUT_ROOT / "four_scene_A_OLD_NEW_overview.jpg", max_width=420)
+    make_contact(overview_panels, OUTPUT_ROOT / "all_scene_A_OLD_NEW_overview.jpg", max_width=420)
     (OUTPUT_ROOT / "execution_evidence.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )

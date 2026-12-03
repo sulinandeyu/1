@@ -214,7 +214,8 @@ final class PhotoAnalyzer {
             neutralColorStatistics: neutralColorStatistics,
             semanticObjectRegions: semanticObjectRegions,
             luminancePercentiles: statistics.luminancePercentiles,
-            hueDistribution: statistics.hueDistribution
+            hueDistribution: statistics.hueDistribution,
+            tonalColorDistribution: statistics.tonalColorDistribution
         )
     }
 
@@ -413,6 +414,12 @@ final class PhotoAnalyzer {
                 p99: Self.percentile(0.99, in: sortedLuminances)
             ),
             hueDistribution: hueDistribution(from: pixels),
+            tonalColorDistribution: tonalColorDistribution(
+                from: pixels,
+                luminances: luminances,
+                width: width,
+                height: height
+            ),
             width: width,
             height: height,
             luminances: luminances,
@@ -475,6 +482,159 @@ final class PhotoAnalyzer {
             purple: Float(bins[6]) / denominator,
             magenta: Float(bins[7]) / denominator,
             chromaticCoverage: Float(chromatic) / denominator
+        )
+    }
+
+    private func tonalColorDistribution(
+        from rgbaPixels: [UInt8],
+        luminances: [Float],
+        width: Int,
+        height: Int
+    ) -> TonalColorDistributionStatistics {
+        guard width > 0, height > 0,
+              rgbaPixels.count == width * height * 4,
+              luminances.count == width * height else { return .neutral }
+
+        struct Accumulator {
+            var pixelCount = 0
+            var luminanceTotal: Float = 0
+            var saturationTotal: Float = 0
+            var hueBins = [Int](repeating: 0, count: 8)
+            var chromaticCount = 0
+            var neutralCount = 0
+            var neutralRed: Float = 0
+            var neutralGreen: Float = 0
+            var neutralBlue: Float = 0
+        }
+        var zones = [Accumulator(), Accumulator(), Accumulator()]
+        var spatialWarm = [Float](repeating: 0, count: 9)
+        var spatialGreen = [Float](repeating: 0, count: 9)
+        var spatialCounts = [Int](repeating: 0, count: 9)
+
+        func hueIndex(red: Float, green: Float, blue: Float) -> Int? {
+            let maximum = max(red, green, blue)
+            let minimum = min(red, green, blue)
+            let delta = maximum - minimum
+            guard maximum >= 0.08, delta / max(maximum, 0.001) >= 0.10, delta > 0.0001 else {
+                return nil
+            }
+            let raw: Float
+            if maximum == red {
+                raw = (60 * ((green - blue) / delta)).truncatingRemainder(dividingBy: 360)
+            } else if maximum == green {
+                raw = 60 * (((blue - red) / delta) + 2)
+            } else {
+                raw = 60 * (((red - green) / delta) + 4)
+            }
+            let hue = raw < 0 ? raw + 360 : raw
+            switch hue {
+            case 0..<22.5, 337.5...360: return 0
+            case 22.5..<52.5: return 1
+            case 52.5..<82.5: return 2
+            case 82.5..<157.5: return 3
+            case 157.5..<202.5: return 4
+            case 202.5..<247.5: return 5
+            case 247.5..<292.5: return 6
+            default: return 7
+            }
+        }
+
+        for pixel in 0..<luminances.count {
+            let red = Float(rgbaPixels[pixel * 4]) / 255
+            let green = Float(rgbaPixels[pixel * 4 + 1]) / 255
+            let blue = Float(rgbaPixels[pixel * 4 + 2]) / 255
+            let luminance = luminances[pixel]
+            let maximum = max(red, green, blue)
+            let minimum = min(red, green, blue)
+            let saturation = maximum > 0 ? (maximum - minimum) / maximum : 0
+            let zoneIndex = luminance < 0.30 ? 0 : (luminance < 0.72 ? 1 : 2)
+            zones[zoneIndex].pixelCount += 1
+            zones[zoneIndex].luminanceTotal += luminance
+            zones[zoneIndex].saturationTotal += saturation
+            if let index = hueIndex(red: red, green: green, blue: blue) {
+                zones[zoneIndex].hueBins[index] += 1
+                zones[zoneIndex].chromaticCount += 1
+            }
+            // Low-chroma, non-endpoint pixels are possible illumination clues;
+            // chromatic object pixels never enter this estimate.
+            if saturation <= 0.075, luminance >= 0.12, luminance <= 0.92 {
+                zones[zoneIndex].neutralCount += 1
+                zones[zoneIndex].neutralRed += red
+                zones[zoneIndex].neutralGreen += green
+                zones[zoneIndex].neutralBlue += blue
+            }
+            let x = pixel % width
+            let y = pixel / width
+            let spatialIndex = min(2, y * 3 / max(1, height)) * 3
+                + min(2, x * 3 / max(1, width))
+            spatialWarm[spatialIndex] += red - blue
+            spatialGreen[spatialIndex] += green - ((red + blue) * 0.5)
+            spatialCounts[spatialIndex] += 1
+        }
+
+        func finish(_ accumulator: Accumulator) -> TonalColorZoneStatistics {
+            let total = Float(max(1, accumulator.pixelCount))
+            let neutralTotal = Float(max(1, accumulator.neutralCount))
+            let red = accumulator.neutralRed / neutralTotal
+            let green = accumulator.neutralGreen / neutralTotal
+            let blue = accumulator.neutralBlue / neutralTotal
+            let neutralCoverage = Float(accumulator.neutralCount) / total
+            let confidence = min(1, neutralCoverage / 0.08)
+                * min(1, Float(accumulator.pixelCount) / 256)
+            let hue = HueDistributionStatistics(
+                red: Float(accumulator.hueBins[0]) / total,
+                orange: Float(accumulator.hueBins[1]) / total,
+                yellow: Float(accumulator.hueBins[2]) / total,
+                green: Float(accumulator.hueBins[3]) / total,
+                cyan: Float(accumulator.hueBins[4]) / total,
+                blue: Float(accumulator.hueBins[5]) / total,
+                purple: Float(accumulator.hueBins[6]) / total,
+                magenta: Float(accumulator.hueBins[7]) / total,
+                chromaticCoverage: Float(accumulator.chromaticCount) / total
+            )
+            return TonalColorZoneStatistics(
+                pixelCoverage: Float(accumulator.pixelCount) / Float(max(1, luminances.count)),
+                averageLuminance: accumulator.luminanceTotal / total,
+                averageSaturation: accumulator.saturationTotal / total,
+                hueDistribution: hue,
+                neutralCoverage: neutralCoverage,
+                neutralWarmBias: red - blue,
+                neutralGreenBias: green - ((red + blue) * 0.5),
+                neutralConfidence: confidence
+            )
+        }
+
+        let globalBins = zones.reduce([Int](repeating: 0, count: 8)) { partial, zone in
+                var next = partial
+                for index in next.indices { next[index] += zone.hueBins[index] }
+                return next
+            }
+        let ranked = globalBins.enumerated().filter { $0.element > 0 }
+            .sorted { $0.element > $1.element }
+        let totalChromatic = Float(max(1, globalBins.reduce(0, +)))
+        let paletteSeparation = ranked.count >= 2
+            ? Float(ranked[1].element) / totalChromatic : 0
+        let spatialVectors = spatialCounts.indices.compactMap { index -> (Float, Float)? in
+            guard spatialCounts[index] > 0 else { return nil }
+            let count = Float(spatialCounts[index])
+            return (spatialWarm[index] / count, spatialGreen[index] / count)
+        }
+        let meanWarm = spatialVectors.map(\.0).reduce(0, +) / Float(max(1, spatialVectors.count))
+        let meanGreen = spatialVectors.map(\.1).reduce(0, +) / Float(max(1, spatialVectors.count))
+        let variance = spatialVectors.map {
+            let dw = $0.0 - meanWarm
+            let dg = $0.1 - meanGreen
+            return dw * dw + dg * dg
+        }.reduce(0, +) / Float(max(1, spatialVectors.count))
+
+        return TonalColorDistributionStatistics(
+            shadows: finish(zones[0]),
+            midtones: finish(zones[1]),
+            highlights: finish(zones[2]),
+            primaryHueIndex: ranked.first?.offset,
+            secondaryHueIndex: ranked.dropFirst().first?.offset,
+            paletteSeparation: paletteSeparation,
+            spatialColorVariance: sqrt(max(0, variance))
         )
     }
 
@@ -811,6 +971,7 @@ private struct PixelStatistics {
     let spatialLuminanceVariance: Float
     let luminancePercentiles: LuminancePercentileStatistics
     let hueDistribution: HueDistributionStatistics
+    let tonalColorDistribution: TonalColorDistributionStatistics
     let width: Int
     let height: Int
     let luminances: [Float]

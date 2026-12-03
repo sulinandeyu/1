@@ -2434,7 +2434,6 @@ struct AdaptivePhotographyParameterSolver {
                 let yellowPresence = bounded(vegetation.yellowColorRatio / 0.30, 0...1)
                 let greenPresence = bounded(vegetation.greenColorRatio / 0.28, 0...1)
                 let warmDemand = aestheticPlan.warmAccentStrength
-                recipe.hsl.yellowHue = -warmDemand * yellowPresence
                 recipe.hsl.yellowSaturation = max(
                     recipe.hsl.yellowSaturation,
                     warmDemand * yellowPresence
@@ -2443,11 +2442,11 @@ struct AdaptivePhotographyParameterSolver {
                     recipe.hsl.yellowLuminance,
                     warmDemand * yellowPresence
                 )
-                recipe.hsl.greenHue = warmDemand * greenPresence
-                recipe.hsl.greenSaturation = min(
-                    recipe.hsl.greenSaturation,
-                    -aestheticPlan.ambientDesaturationStrength * greenPresence
-                )
+                // Object colour is not a cast estimate. Keep the measured
+                // yellow/green hue positions unless a later rendered-response
+                // search demonstrates a common-objective improvement.
+                recipe.hsl.greenSaturation += warmDemand * greenPresence
+                    * analysis.tonalColorDistribution.paletteSeparation * 0.35
             }
         }
         if usesPhotographicMaster,
@@ -2460,45 +2459,50 @@ struct AdaptivePhotographyParameterSolver {
             let orangePresence = bounded(hue.orange / 0.12, 0...1)
             let greenPresence = bounded(hue.green / 0.20, 0...1)
             let coolPresence = bounded((hue.cyan + hue.blue) / 0.20, 0...1)
-            let warmCoverage = hue.orange + hue.yellow
-            let warmRangeSelectivity = bounded(
-                1 - max(0, warmCoverage - 0.38) / 0.55,
-                0.12...1
-            )
-            recipe.hsl.orangeSaturation = aestheticPlan.warmAccentStrength * orangePresence * warmRangeSelectivity
-            recipe.hsl.yellowSaturation = aestheticPlan.warmAccentStrength * yellowPresence * warmRangeSelectivity
-            recipe.hsl.yellowLuminance = aestheticPlan.warmAccentStrength * yellowPresence * warmRangeSelectivity
-            recipe.hsl.greenSaturation = -aestheticPlan.ambientDesaturationStrength * greenPresence
-            recipe.hsl.cyanSaturation -= aestheticPlan.ambientDesaturationStrength * coolPresence
-            recipe.hsl.blueSaturation -= aestheticPlan.ambientDesaturationStrength * coolPresence
+            let paletteEvidence = analysis.tonalColorDistribution.paletteSeparation
+            recipe.hsl.orangeSaturation = aestheticPlan.colorSeparationStrength
+                * orangePresence * paletteEvidence
+            recipe.hsl.yellowSaturation = aestheticPlan.colorSeparationStrength
+                * yellowPresence * paletteEvidence
+            recipe.hsl.yellowLuminance = aestheticPlan.warmAccentStrength
+                * yellowPresence * paletteEvidence
+            recipe.hsl.greenSaturation = aestheticPlan.colorSeparationStrength
+                * greenPresence * paletteEvidence
+            recipe.hsl.cyanSaturation += aestheticPlan.colorSeparationStrength
+                * coolPresence * paletteEvidence
+            recipe.hsl.blueSaturation += aestheticPlan.colorSeparationStrength
+                * coolPresence * paletteEvidence
         }
         if usesPhotographicMaster, let aestheticPlan {
-            // PT-AUTOCOLOR-002: eight-range density hierarchy from this image's
-            // measured coverage. A broad dominant range is restrained; a real
-            // but subordinate range may receive density. This is deliberately
-            // independent of scene names and cannot manufacture an absent hue.
+            // PT-AUTOPHOTOGRAPHY-003: object-colour dominance is descriptive,
+            // not a reason to apply its complementary colour or suppress that
+            // hue. Build density only from measured primary/secondary palette
+            // roles and saturation headroom.
             let hue = analysis.hueDistribution
-            let hierarchyStrength = bounded(
-                max(
-                    aestheticPlan.colorSeparationStrength,
-                    aestheticPlan.warmCoolSeparationTarget * 0.72
-                ),
-                0...0.32
-            )
-            func densityDelta(_ coverage: Float) -> Float {
+            let palette = analysis.tonalColorDistribution
+            let hierarchyStrength = aestheticPlan.colorSeparationStrength.clamped(to: 0...1)
+            func densityDelta(_ coverage: Float, index: Int) -> Float {
                 guard coverage >= 0.012, hierarchyStrength > 0.001 else { return 0 }
-                let accent = bounded((coverage - 0.018) / 0.15, 0...1)
-                let dominance = bounded((coverage - 0.28) / 0.38, 0...1)
-                return accent * hierarchyStrength - dominance * hierarchyStrength
+                let presence = bounded(coverage / max(0.08, hue.chromaticCoverage), 0...1)
+                let role: Float
+                if palette.secondaryHueIndex == index {
+                    role = 1
+                } else if palette.primaryHueIndex == index {
+                    role = 0.55
+                } else {
+                    role = 0.28
+                }
+                let saturationHeadroom = max(0, 0.48 - analysis.averageSaturation) / 0.48
+                return hierarchyStrength * presence * role * saturationHeadroom
             }
-            recipe.hsl.redSaturation += densityDelta(hue.red)
-            recipe.hsl.orangeSaturation += densityDelta(hue.orange)
-            recipe.hsl.yellowSaturation += densityDelta(hue.yellow)
-            recipe.hsl.greenSaturation += densityDelta(hue.green)
-            recipe.hsl.cyanSaturation += densityDelta(hue.cyan)
-            recipe.hsl.blueSaturation += densityDelta(hue.blue)
-            recipe.hsl.purpleSaturation += densityDelta(hue.purple)
-            recipe.hsl.magentaSaturation += densityDelta(hue.magenta)
+            recipe.hsl.redSaturation += densityDelta(hue.red, index: 0)
+            recipe.hsl.orangeSaturation += densityDelta(hue.orange, index: 1)
+            recipe.hsl.yellowSaturation += densityDelta(hue.yellow, index: 2)
+            recipe.hsl.greenSaturation += densityDelta(hue.green, index: 3)
+            recipe.hsl.cyanSaturation += densityDelta(hue.cyan, index: 4)
+            recipe.hsl.blueSaturation += densityDelta(hue.blue, index: 5)
+            recipe.hsl.purpleSaturation += densityDelta(hue.purple, index: 6)
+            recipe.hsl.magentaSaturation += densityDelta(hue.magenta, index: 7)
         }
         if let sky = analysis.skyStatistics,
            analysis.skyMask?.qualityAssessment.isUsable == true {
@@ -2545,9 +2549,10 @@ struct AdaptivePhotographyParameterSolver {
             recipe.hsl.mathMode = .perceptualHSL
         }
 
-        // PT-AESTHETIC-012. Explicit tonal-colour targets ensure the requested
-        // cool-neutral environment is not multiplied down twice into an invisible
-        // bias. Every amount below comes from this image's measured plan.
+        // The legacy cinematic sliders remain neutral for photographic-master
+        // plans. Explicit RGB curves / three-way grade below are the only colour
+        // grading path, preventing white balance and grading from duplicating or
+        // cancelling each other.
         let channelSpread = max(
             abs(analysis.redAverage - analysis.blueAverage),
             abs(analysis.greenAverage - (analysis.redAverage + analysis.blueAverage) * 0.5)
@@ -2555,22 +2560,14 @@ struct AdaptivePhotographyParameterSolver {
         let gradeHeadroom = max(0, 1 - channelSpread) * (1 - target.atmosphereProtection)
         let measuredGrade = gradeHeadroom
         if let aestheticPlan {
-            recipe.cinematicColorGradeMode = .measuredCoolCinematic
-            let gradeDemand = (
-                0.22
-                    + aestheticPlan.environmentCoolStrength * 0.46
-                    + aestheticPlan.warmCoolSeparationTarget * 0.32
-            )
-            recipe.colorGradeIntensity = gradeDemand
-            recipe.shadowCoolAmount = max(aestheticPlan.shadowCoolTarget, aestheticPlan.environmentCoolStrength)
-            recipe.midtoneCoolAmount = max(aestheticPlan.midtoneCoolTarget, aestheticPlan.environmentCoolStrength)
-            // Warm emphasis is selective orange/yellow HSL first. A global warm
-            // midtone would undo the measured cool-grey environment.
+            recipe.cinematicColorGradeMode = .legacy
+            recipe.colorGradeIntensity = 0
+            recipe.shadowCoolAmount = 0
+            recipe.midtoneCoolAmount = 0
             recipe.midtoneWarmAmount = 0
-            recipe.highlightWarmAmount = aestheticPlan.highlightWarmTarget
+            recipe.highlightWarmAmount = 0
             recipe.neutralHighlightProtection = 0
-            recipe.colorContrast = aestheticPlan.warmCoolSeparationTarget
-                + aestheticPlan.colorSeparationStrength
+            recipe.colorContrast = 0
             recipe.highlightRollOff = max(
                 recipe.highlightRollOff,
                 aestheticPlan.softHighlightTarget * 0.42
@@ -2597,47 +2594,15 @@ struct AdaptivePhotographyParameterSolver {
                 + (aestheticPlan?.environmentCoolStrength ?? 0)
         }
         if let aestheticPlan {
-            let coolStrength = max(
-                aestheticPlan.environmentCoolStrength,
-                max(aestheticPlan.shadowCoolTarget, aestheticPlan.midtoneCoolTarget)
-            ).clamped(to: 0...1)
-            let warmStrength = max(
-                aestheticPlan.warmAccentStrength,
-                aestheticPlan.highlightWarmTarget * 4
-            ).clamped(to: 0...1)
-            // Older diagnostic profiles predate explicit vector targets. Keep
-            // their established behaviour isolated, while all PT-AUTOCOLOR-002
-            // production profiles carry source-measured vectors.
-            let resolvedShadowVector = aestheticPlan.shadowColorVectorTarget.isNeutral
-                ? TonalColorVector(
-                    red: -0.052, green: 0.004, blue: 0.058,
-                    amount: max(aestheticPlan.shadowCoolTarget, coolStrength * 0.62)
-                        .clamped(to: 0...1)
-                )
-                : aestheticPlan.shadowColorVectorTarget
-            let resolvedMidtoneVector = aestheticPlan.midtoneColorVectorTarget.isNeutral
-                ? TonalColorVector(
-                    red: -0.038, green: 0.003, blue: 0.043,
-                    amount: max(aestheticPlan.midtoneCoolTarget, coolStrength * 0.42)
-                        .clamped(to: 0...1)
-                )
-                : aestheticPlan.midtoneColorVectorTarget
-            let resolvedHighlightVector = aestheticPlan.highlightColorVectorTarget.isNeutral
-                ? TonalColorVector(
-                    red: 0.045, green: 0.010, blue: -0.038,
-                    amount: max(aestheticPlan.highlightWarmTarget, warmStrength * 0.15)
-                        .clamped(to: 0...1)
-                )
-                : aestheticPlan.highlightColorVectorTarget
+            let resolvedShadowVector = aestheticPlan.shadowColorVectorTarget
+            let resolvedMidtoneVector = aestheticPlan.midtoneColorVectorTarget
+            let resolvedHighlightVector = aestheticPlan.highlightColorVectorTarget
             let professionalColorDemand = max(
                 max(
                     resolvedShadowVector.amount,
                     resolvedMidtoneVector.amount
                 ),
-                max(
-                    resolvedHighlightVector.amount,
-                    max(coolStrength, max(warmStrength, aestheticPlan.warmCoolSeparationTarget))
-                )
+                resolvedHighlightVector.amount
             )
             if professionalColorDemand > 0.0001 {
                 // RGB curves and the three-way grade execute sequentially. The
@@ -2802,7 +2767,11 @@ struct AdaptivePhotographyParameterSolver {
                     .atmospherePreservation
                 ]
                 if targetProfile?.hypothesisIdentifier.hasPrefix("B-production-") == true {
-                    rules += [.productionMeasuredAutomaticEdit, .parameterFreedom]
+                    rules += [
+                        .productionMeasuredAutomaticEdit,
+                        .parameterFreedom,
+                        .autonomousJointOptimization
+                    ]
                 }
             }
             return rules.isEmpty ? item : item.appendingKnowledgeRules(rules)

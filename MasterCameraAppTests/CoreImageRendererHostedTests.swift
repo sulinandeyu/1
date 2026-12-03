@@ -275,11 +275,11 @@ final class CoreImageRendererHostedTests: XCTestCase {
         XCTAssertEqual(
             Set(current.processingDiagnostics?.candidateEvaluations.map(\.planID) ?? []),
             Set([
-                "B-production-tonal-architecture",
-                "B-production-color-relationship",
-                "B-production-spatial-hierarchy"
+                "B-production-joint-balanced",
+                "B-production-joint-depth",
+                "B-production-joint-open-hierarchy"
             ]),
-            "Formal B must render three independently solved target hypotheses, not three perturbations of one recipe."
+            "Formal B must render three jointly solved tone/color/spatial hypotheses, not three isolated modules competing as final photographs."
         )
         XCTAssertNotEqual(current.decision?.recipe.toneCurveAmount, 0)
     }
@@ -399,6 +399,64 @@ final class CoreImageRendererHostedTests: XCTestCase {
             distinctPairs,
             2,
             "At least two target pairs must create materially different Apple-rendered pixels."
+        )
+    }
+
+    func testWarmObjectPaletteDoesNotCreateComplementaryBlueGradeInApplePixels() throws {
+        let source = try productionJPEG(width: 192, height: 136, variant: .warmAccent)
+        var analysis = productionRegionalAnalysis()
+        analysis.neutralColorStatistics = nil
+        analysis.hueDistribution = HueDistributionStatistics(
+            red: 0.03, orange: 0.22, yellow: 0.18, green: 0.07,
+            cyan: 0.01, blue: 0.01, purple: 0, magenta: 0,
+            chromaticCoverage: 0.52
+        )
+        analysis.tonalColorDistribution = TonalColorDistributionStatistics(
+            shadows: .neutral,
+            midtones: .neutral,
+            highlights: .neutral,
+            primaryHueIndex: 1,
+            secondaryHueIndex: 2,
+            paletteSeparation: 0.34,
+            spatialColorVariance: 0.06
+        )
+        let detector = PhotoProblemDetector()
+        let report = detector.detect(in: analysis)
+        let profile = try XCTUnwrap(
+            PhotographyTargetProfile.measuredProductionCandidates(
+                analysis: analysis,
+                problems: report
+            ).first { $0.hypothesisIdentifier == "B-production-joint-balanced" }
+        )
+        let decision = PhotographyDirector().direct(
+            analysis: analysis,
+            problems: report,
+            targetProfile: profile,
+            structuredDiagnosis: detector.structuredDiagnosis(in: analysis, report: report),
+            enableMeasuredAestheticPlanning: true
+        )
+        XCTAssertTrue(decision.recipe.tonalColorGrade.isNeutral)
+        XCTAssertTrue(decision.recipe.rgbCurves.isIdentity)
+        XCTAssertGreaterThan(
+            decision.recipe.hsl.orangeSaturation + decision.recipe.hsl.yellowSaturation,
+            0,
+            "Measured object colour should drive its own HSL ranges rather than an opposing global grade."
+        )
+
+        let output = try CoreImageRenderer().renderAutomaticEdit(
+            from: source,
+            recipe: decision.recipe,
+            analysis: analysis,
+            adaptiveRegionalTonePlan: nil
+        )
+        XCTAssertGreaterThan(meanAbsoluteDifference(source, output), 0.003)
+        let whiteRect = CGRect(x: 0.68, y: 0.55, width: 0.12, height: 0.12)
+        let before = try meanRGB(source, normalizedRect: whiteRect)
+        let after = try meanRGB(output, normalizedRect: whiteRect)
+        XCTAssertLessThan(
+            abs((after.red - after.blue) - (before.red - before.blue)),
+            0.06,
+            "A warm object palette must not manufacture a complementary blue cast on a neutral patch."
         )
     }
 
@@ -970,6 +1028,48 @@ final class CoreImageRendererHostedTests: XCTestCase {
                 : total + Double(abs(Int(item.element.0) - Int(item.element.1))) / 255
         }
         return sum / Double(width * height * 3)
+    }
+
+    private func meanRGB(
+        _ data: Data,
+        normalizedRect: CGRect
+    ) throws -> (red: Double, green: Double, blue: Double) {
+        guard let image = UIImage(data: data)?.cgImage else { throw TestError.decoding }
+        let width = image.width
+        let height = image.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let context = CGContext(
+            data: &bytes,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { throw TestError.decoding }
+        context.draw(
+            image,
+            in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
+        )
+        let minX = max(0, min(width - 1, Int(CGFloat(width) * normalizedRect.minX)))
+        let maxX = max(minX + 1, min(width, Int(CGFloat(width) * normalizedRect.maxX)))
+        let minY = max(0, min(height - 1, Int(CGFloat(height) * normalizedRect.minY)))
+        let maxY = max(minY + 1, min(height, Int(CGFloat(height) * normalizedRect.maxY)))
+        var red = 0.0
+        var green = 0.0
+        var blue = 0.0
+        var count = 0.0
+        for y in minY..<maxY {
+            for x in minX..<maxX {
+                let index = (y * width + x) * 4
+                red += Double(bytes[index]) / 255
+                green += Double(bytes[index + 1]) / 255
+                blue += Double(bytes[index + 2]) / 255
+                count += 1
+            }
+        }
+        return (red / count, green / count, blue / count)
     }
 
     /// PT-LEARN-007 compares the real Apple colour operators with a Windows

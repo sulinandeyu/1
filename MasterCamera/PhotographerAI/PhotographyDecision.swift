@@ -162,6 +162,7 @@ enum PhotographyKnowledgeRuleID: String, Equatable, Hashable, Sendable {
     case measuredCoolCinematicStandard = "PT-AESTHETIC-011"
     case productionMeasuredAutomaticEdit = "PT-PRODUCTION-001"
     case parameterFreedom = "PT-PARAMETER-FREEDOM-001"
+    case autonomousJointOptimization = "PT-AUTOPHOTOGRAPHY-003"
     case protectedRegionalBlend = "PT-QA-003"
     case parameterLifecycleAudit = "PT-QA-004"
     case attributedNeutralProtection = "PT-QA-005"

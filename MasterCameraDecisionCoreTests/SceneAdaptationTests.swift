@@ -3888,7 +3888,7 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertNotEqual(mixedDecision.recipe.traceSummary, overcastDecision.recipe.traceSummary)
     }
 
-    func testProductionTargetExplorationBuildsThreeIndependentMeasuredMasters() throws {
+    func testProductionTargetExplorationBuildsThreeJointMeasuredMasters() throws {
         let mask = NormalizedPhotoMask(
             width: 2, height: 2, pixels: Data([255, 255, 0, 0])
         )
@@ -3930,6 +3930,7 @@ final class SceneAdaptationTests: XCTestCase {
 
         XCTAssertEqual(profiles.count, 3)
         XCTAssertEqual(Set(profiles.map(\.hypothesisIdentifier)).count, 3)
+        XCTAssertTrue(profiles.allSatisfy { $0.hypothesisIdentifier.contains("joint") })
         XCTAssertEqual(
             Set(profiles.compactMap { $0.regionalIntent?.tonalStructure.rawValue }).count,
             3
@@ -3969,7 +3970,7 @@ final class SceneAdaptationTests: XCTestCase {
             problems: detector.detect(in: source)
         )
         let tonal = try XCTUnwrap(profiles.first {
-            $0.hypothesisIdentifier == "B-production-tonal-architecture"
+            $0.hypothesisIdentifier == "B-production-joint-depth"
         })
         XCTAssertGreaterThan(tonal.regionalIntent?.midtoneDepth ?? 0, 0.045)
         XCTAssertLessThan(tonal.resolvedTarget.luminance, source.averageLuminance)
@@ -3999,10 +4000,10 @@ final class SceneAdaptationTests: XCTestCase {
             problems: report
         )
         let tonal = try XCTUnwrap(profiles.first {
-            $0.hypothesisIdentifier == "B-production-tonal-architecture"
+            $0.hypothesisIdentifier == "B-production-joint-depth"
         })
         let spatial = try XCTUnwrap(profiles.first {
-            $0.hypothesisIdentifier == "B-production-spatial-hierarchy"
+            $0.hypothesisIdentifier == "B-production-joint-open-hierarchy"
         })
 
         XCTAssertNil(spatial.regionalIntent?.groundLuminanceTarget)
@@ -4075,14 +4076,14 @@ final class SceneAdaptationTests: XCTestCase {
             problems: detector.detect(in: source)
         )
         let spatial = try XCTUnwrap(profiles.first {
-            $0.hypothesisIdentifier == "B-production-spatial-hierarchy"
+            $0.hypothesisIdentifier == "B-production-joint-depth"
         })
         let groundTarget = try XCTUnwrap(spatial.regionalIntent?.groundLuminanceTarget)
         XCTAssertLessThan(groundTarget, 0.21)
         XCTAssertGreaterThanOrEqual(groundTarget, 0.11)
     }
 
-    func testMeasuredColorDirectionsChangeWithActualHueDistribution() throws {
+    func testObjectPaletteDoesNotInventOpposingTonalColorGrade() throws {
         let warm = fixture(
             luminance: 0.52, contrast: 0.60, saturation: 0.22,
             labels: ["unknown"],
@@ -4101,23 +4102,63 @@ final class SceneAdaptationTests: XCTestCase {
                 chromaticCoverage: 0.73
             )
         )
-        func colorIntent(_ source: PhotoAnalysis) throws -> AestheticRegionalTargetIntent {
+        func jointIntent(_ source: PhotoAnalysis) throws -> AestheticRegionalTargetIntent {
             let profiles = PhotographyTargetProfile.measuredProductionCandidates(
                 analysis: source,
                 problems: detector.detect(in: source)
             )
             return try XCTUnwrap(profiles.first {
-                $0.hypothesisIdentifier == "B-production-color-relationship"
+                $0.hypothesisIdentifier == "B-production-joint-balanced"
             }?.regionalIntent)
         }
-        let warmIntent = try colorIntent(warm)
-        let coolIntent = try colorIntent(cool)
-        XCTAssertGreaterThan(warmIntent.shadowColorVectorTarget.blue, 0)
-        XCTAssertLessThan(coolIntent.shadowColorVectorTarget.blue, 0)
-        XCTAssertNotEqual(
-            warmIntent.shadowColorVectorTarget,
-            coolIntent.shadowColorVectorTarget
+        let warmIntent = try jointIntent(warm)
+        let coolIntent = try jointIntent(cool)
+        XCTAssertTrue(warmIntent.shadowColorVectorTarget.isNeutral)
+        XCTAssertTrue(coolIntent.shadowColorVectorTarget.isNeutral)
+        XCTAssertGreaterThan(warmIntent.selectiveColorStrength, 0)
+        XCTAssertGreaterThan(coolIntent.selectiveColorStrength, 0)
+    }
+
+    func testTonalZoneCastDoesNotDriveGradeWithoutSameMaterialEvidence() throws {
+        let castZone = TonalColorZoneStatistics(
+            pixelCoverage: 0.54,
+            averageLuminance: 0.50,
+            averageSaturation: 0.06,
+            hueDistribution: .neutral,
+            neutralCoverage: 0.10,
+            neutralWarmBias: -0.055,
+            neutralGreenBias: 0.018,
+            neutralConfidence: 0.84
         )
+        let source = fixture(
+            luminance: 0.50,
+            contrast: 0.58,
+            saturation: 0.18,
+            labels: ["unknown"],
+            hueDistribution: HueDistributionStatistics(
+                red: 0.02, orange: 0.04, yellow: 0.05, green: 0.24,
+                cyan: 0.07, blue: 0.08, purple: 0.01, magenta: 0.01,
+                chromaticCoverage: 0.52
+            ),
+            tonalColorDistribution: TonalColorDistributionStatistics(
+                shadows: .neutral,
+                midtones: castZone,
+                highlights: .neutral,
+                primaryHueIndex: 3,
+                secondaryHueIndex: 5,
+                paletteSeparation: 0.25,
+                spatialColorVariance: 0.04
+            )
+        )
+        let profile = try XCTUnwrap(
+            PhotographyTargetProfile.measuredProductionCandidates(
+                analysis: source,
+                problems: detector.detect(in: source)
+            ).first
+        )
+        let vector = try XCTUnwrap(profile.regionalIntent).midtoneColorVectorTarget
+        XCTAssertTrue(vector.isNeutral)
+        XCTAssertGreaterThan(profile.regionalIntent?.selectiveColorStrength ?? 0, 0)
     }
 
     func testClippedJPEGHighlightEvidenceIsCompressedNotClaimedRecoverable() {
@@ -4716,6 +4757,7 @@ final class SceneAdaptationTests: XCTestCase {
         neutralColorStatistics: NeutralColorStatistics? = nil,
         luminancePercentiles: LuminancePercentileStatistics = .neutral,
         hueDistribution: HueDistributionStatistics = .neutral,
+        tonalColorDistribution: TonalColorDistributionStatistics = .neutral,
         semanticObjectRegions: [SemanticObjectRegion] = [],
         recognition: SceneRecognitionDiagnostics = SceneRecognitionDiagnostics(
             status: .recognized,
@@ -4772,7 +4814,8 @@ final class SceneAdaptationTests: XCTestCase {
             neutralColorStatistics: neutralColorStatistics,
             semanticObjectRegions: semanticObjectRegions,
             luminancePercentiles: luminancePercentiles,
-            hueDistribution: hueDistribution
+            hueDistribution: hueDistribution,
+            tonalColorDistribution: tonalColorDistribution
         )
     }
 

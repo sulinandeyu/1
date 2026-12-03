@@ -101,6 +101,11 @@ struct PhotoAnalysis: Equatable, Sendable {
     /// measurement rather than semantic recognition: a yellow pixel is not
     /// automatically a leaf, and a blue pixel is not automatically sky.
     var hueDistribution: HueDistributionStatistics = .neutral
+    /// Colour evidence separated by display-referred luminance zones. Object
+    /// palette coverage and possible low-chroma illumination cast are kept as
+    /// different measurements so the decision engine cannot mistake a green
+    /// tree or yellow wall for a global white-balance error.
+    var tonalColorDistribution: TonalColorDistributionStatistics = .neutral
 
     var visualSceneUnderstanding: VisualSceneUnderstandingResult {
         VisualSceneUnderstandingResult.make(from: self)
@@ -373,7 +378,7 @@ struct PhotoAnalysis: Equatable, Sendable {
         let semanticRegions = semanticObjectRegions
             .map(\.traceSummary)
             .joined(separator: " | ")
-        return "\(base) percentiles=[\(luminancePercentiles.traceSummary)] hueRanges=[\(hueDistribution.traceSummary)] sceneProfile=[\(context.sceneProfile.weightSummary)] subjectProfile=[\(subjectPriorityProfile.traceSummary)] semanticRegions=[\(semanticRegions)]"
+        return "\(base) percentiles=[\(luminancePercentiles.traceSummary)] hueRanges=[\(hueDistribution.traceSummary)] tonalColor=[\(tonalColorDistribution.traceSummary)] sceneProfile=[\(context.sceneProfile.weightSummary)] subjectProfile=[\(subjectPriorityProfile.traceSummary)] semanticRegions=[\(semanticRegions)]"
     }
 
     static let fallback = PhotoAnalysis(
@@ -478,6 +483,77 @@ struct HueDistributionStatistics: Equatable, Sendable {
             format: "R=%.3f/O=%.3f/Y=%.3f/G=%.3f/C=%.3f/B=%.3f/P=%.3f/M=%.3f chromatic=%.3f",
             red, orange, yellow, green, cyan, blue, purple, magenta, chromaticCoverage
         )
+    }
+}
+
+/// A measured colour distribution inside one luminance zone. Hue coverage
+/// describes object/palette colour. `neutral*Bias` is computed only from
+/// low-chroma pixels and is the sole value that may support an illuminant
+/// correction. Neither value is semantic object recognition.
+struct TonalColorZoneStatistics: Equatable, Sendable {
+    let pixelCoverage: Float
+    let averageLuminance: Float
+    let averageSaturation: Float
+    let hueDistribution: HueDistributionStatistics
+    let neutralCoverage: Float
+    let neutralWarmBias: Float
+    let neutralGreenBias: Float
+    let neutralConfidence: Float
+
+    static let neutral = TonalColorZoneStatistics(
+        pixelCoverage: 0,
+        averageLuminance: 0,
+        averageSaturation: 0,
+        hueDistribution: .neutral,
+        neutralCoverage: 0,
+        neutralWarmBias: 0,
+        neutralGreenBias: 0,
+        neutralConfidence: 0
+    )
+
+    var hasReliableIlluminantEvidence: Bool {
+        neutralCoverage >= 0.012 && neutralConfidence >= 0.48
+    }
+
+    var traceSummary: String {
+        String(
+            format: "coverage=%.3f luma=%.3f sat=%.3f neutral=%.3f warm=%+.3f green=%+.3f confidence=%.3f hues={%@}",
+            pixelCoverage,
+            averageLuminance,
+            averageSaturation,
+            neutralCoverage,
+            neutralWarmBias,
+            neutralGreenBias,
+            neutralConfidence,
+            hueDistribution.traceSummary
+        )
+    }
+}
+
+/// Shadow/midtone/highlight colour measurements used by PT-AUTOPHOTOGRAPHY-003.
+/// It intentionally contains no desired look and no scene-name preset.
+struct TonalColorDistributionStatistics: Equatable, Sendable {
+    let shadows: TonalColorZoneStatistics
+    let midtones: TonalColorZoneStatistics
+    let highlights: TonalColorZoneStatistics
+    /// 0...7 indexes the same ranges as `HueDistributionStatistics`.
+    let primaryHueIndex: Int?
+    let secondaryHueIndex: Int?
+    let paletteSeparation: Float
+    let spatialColorVariance: Float
+
+    static let neutral = TonalColorDistributionStatistics(
+        shadows: .neutral,
+        midtones: .neutral,
+        highlights: .neutral,
+        primaryHueIndex: nil,
+        secondaryHueIndex: nil,
+        paletteSeparation: 0,
+        spatialColorVariance: 0
+    )
+
+    var traceSummary: String {
+        "shadow={\(shadows.traceSummary)} midtone={\(midtones.traceSummary)} highlight={\(highlights.traceSummary)} primary=\(primaryHueIndex.map { String($0) } ?? \"n/a\") secondary=\(secondaryHueIndex.map { String($0) } ?? \"n/a\") paletteSeparation=\(String(format: \"%.3f\", paletteSeparation)) spatialVariance=\(String(format: \"%.3f\", spatialColorVariance))"
     }
 }
 
