@@ -3692,10 +3692,13 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertTrue(decision.recipe.rgbCurves.isIdentity)
         XCTAssertTrue(decision.recipe.tonalColorGrade.isNeutral)
         XCTAssertGreaterThan(decision.recipe.hsl.yellowSaturation, 0.02)
-        XCTAssertNotEqual(
-            decision.adaptiveRegionalTonePlan?.groundExposureEV,
-            decision.adaptiveRegionalTonePlan?.vegetationExposureEV
-        )
+        let groundExposure = decision.adaptiveRegionalTonePlan?.adjustments
+            .first { $0.region == .ground }?.exposureEV
+        let vegetationExposure = decision.adaptiveRegionalTonePlan?.adjustments
+            .first { $0.region == .vegetation }?.exposureEV
+        XCTAssertNotNil(groundExposure)
+        XCTAssertNotNil(vegetationExposure)
+        XCTAssertNotEqual(groundExposure, vegetationExposure)
         XCTAssertEqual(decision.recipe.hsl.mathMode, .perceptualHSL)
         XCTAssertTrue(decision.parameterEvidence.contains {
             $0.knowledgeRuleIDs.contains(.productionMeasuredAutomaticEdit)
