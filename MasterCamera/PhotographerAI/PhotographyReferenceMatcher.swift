@@ -888,6 +888,15 @@ struct PhotographyTargetProfile: Equatable, Sendable {
         let castEvidence: Float = 0
 
         let measuredFloor = max(0.012, percentile.p01 + source.noiseEstimate * 0.08)
+        // A regional target is a mean luminance, not a single darkest pixel.
+        // Using P01 as the lower bound allowed the complete ground plane to be
+        // driven to the noise floor.  Keep the parameter space open above a
+        // floor measured from this image's recoverable P10 shadow detail and
+        // noise estimate; this is a signal-validity boundary, not a style cap.
+        let regionalMeanFloor = max(
+            measuredFloor,
+            percentile.p10 + source.noiseEstimate
+        ).clamped(to: 0...1)
         let ground = source.groundMask?.qualityAssessment.isUsable == true
             ? source.groundStatistics : nil
         let vegetation = source.vegetationMask?.qualityAssessment.isUsable == true
@@ -940,13 +949,13 @@ struct PhotographyTargetProfile: Equatable, Sendable {
             ).clamped()
             let regionalDepth = structuralDemand * spatialScale
             let groundTarget = ground.map {
-                ($0.averageLuminance - regionalDepth).clamped(to: measuredFloor...1)
+                ($0.averageLuminance - regionalDepth).clamped(to: regionalMeanFloor...1)
             } ?? baseIntent.groundLuminanceTarget
             let vegetationTarget = vegetation.map {
                 let subjectLift = max(0, $0.averageSaturation - source.averageSaturation)
                     * paletteEvidence * 0.16
                 return ($0.averageLuminance + subjectLift - regionalDepth * 0.18)
-                    .clamped(to: measuredFloor...1)
+                    .clamped(to: regionalMeanFloor...1)
             } ?? baseIntent.vegetationLuminanceTarget
             return AestheticRegionalTargetIntent(
                 tonalStructure: structure,

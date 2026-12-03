@@ -3564,7 +3564,7 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertEqual(result.hsl.yellowLuminance, 0.74, accuracy: 0.0001)
     }
 
-    func testMeasuredCinematicDecisionUsesProfessionalGradeWithoutChangingUnplannedMode() {
+    func testMeasuredCinematicDecisionDoesNotInventGradeWithoutColorEvidence() {
         let analysis = fixture(
             luminance: 0.61,
             contrast: 0.78,
@@ -3590,15 +3590,15 @@ final class SceneAdaptationTests: XCTestCase {
         )
 
         XCTAssertEqual(formal.recipe.cinematicColorGradeMode, .legacy)
-        XCTAssertFalse(diagnostic.recipe.rgbCurves.isIdentity)
-        XCTAssertFalse(diagnostic.recipe.tonalColorGrade.isNeutral)
+        XCTAssertTrue(diagnostic.recipe.rgbCurves.isIdentity)
+        XCTAssertTrue(diagnostic.recipe.tonalColorGrade.isNeutral)
         XCTAssertEqual(diagnostic.recipe.colorGradeIntensity, 0, accuracy: 0.0001)
-        XCTAssertGreaterThan(diagnostic.recipe.tonalColorGrade.shadows.amount, 0.05)
-        XCTAssertEqual(diagnostic.recipe.tonalColorGrade.neutralChromaProtection, 0, accuracy: 0.0001)
-        XCTAssertEqual(diagnostic.recipe.tonalColorGrade.highlightNeutralProtection, 0, accuracy: 0.0001)
+        XCTAssertEqual(diagnostic.recipe.shadowCoolAmount, 0, accuracy: 0.0001)
+        XCTAssertGreaterThan(diagnostic.recipe.toneCurveAmount, 0.05)
+        XCTAssertEqual(diagnostic.recipe.cinematicColorGradeMode, .legacy)
     }
 
-    func testMeasuredCinematicDiagnosticKeepsGlobalGradeWhenPersonEvidenceExists() {
+    func testMeasuredCinematicDiagnosticDoesNotUsePersonEvidenceToInventGlobalGrade() {
         let analysis = fixture(
             luminance: 0.54,
             contrast: 0.70,
@@ -3623,11 +3623,12 @@ final class SceneAdaptationTests: XCTestCase {
             enableMeasuredAestheticPlanning: true
         )
 
-        XCTAssertEqual(diagnostic.recipe.cinematicColorGradeMode, .measuredCoolCinematic)
+        XCTAssertEqual(diagnostic.recipe.cinematicColorGradeMode, .legacy)
         XCTAssertEqual(diagnostic.recipe.colorGradeIntensity, 0, accuracy: 0.0001)
         XCTAssertEqual(diagnostic.recipe.shadowCoolAmount, 0, accuracy: 0.0001)
-        XCTAssertFalse(diagnostic.recipe.rgbCurves.isIdentity)
-        XCTAssertFalse(diagnostic.recipe.tonalColorGrade.isNeutral)
+        XCTAssertTrue(diagnostic.recipe.rgbCurves.isIdentity)
+        XCTAssertTrue(diagnostic.recipe.tonalColorGrade.isNeutral)
+        XCTAssertGreaterThan(diagnostic.recipe.toneCurveAmount, 0.05)
         XCTAssertEqual(diagnostic.recipe.skinTextureProtection, 0)
         XCTAssertEqual(diagnostic.recipe.faceExposureEV, 0)
     }
@@ -3688,9 +3689,13 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertNotNil(decision.aestheticPlan)
         XCTAssertNotNil(decision.adaptiveRegionalTonePlan)
         XCTAssertGreaterThan(decision.recipe.toneCurveAmount, 0.1)
-        XCTAssertFalse(decision.recipe.rgbCurves.isIdentity)
-        XCTAssertFalse(decision.recipe.tonalColorGrade.isNeutral)
+        XCTAssertTrue(decision.recipe.rgbCurves.isIdentity)
+        XCTAssertTrue(decision.recipe.tonalColorGrade.isNeutral)
         XCTAssertGreaterThan(decision.recipe.hsl.yellowSaturation, 0.02)
+        XCTAssertNotEqual(
+            decision.adaptiveRegionalTonePlan?.groundExposureEV,
+            decision.adaptiveRegionalTonePlan?.vegetationExposureEV
+        )
         XCTAssertEqual(decision.recipe.hsl.mathMode, .perceptualHSL)
         XCTAssertTrue(decision.parameterEvidence.contains {
             $0.knowledgeRuleIDs.contains(.productionMeasuredAutomaticEdit)

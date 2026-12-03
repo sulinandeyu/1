@@ -2209,6 +2209,7 @@ struct AdaptivePhotographyParameterSolver {
             || productionIdentifier == "B-production-tonal-architecture"
             || productionIdentifier == "B-production-color-relationship"
             || productionIdentifier == "B-production-spatial-hierarchy"
+            || productionIdentifier.hasPrefix("B-production-joint-")
 
         let targetLuminance = target.luminance
         let luminanceDelta = targetLuminance - analysis.averageLuminance
