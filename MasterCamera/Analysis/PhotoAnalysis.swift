@@ -553,7 +553,11 @@ struct TonalColorDistributionStatistics: Equatable, Sendable {
     )
 
     var traceSummary: String {
-        "shadow={\(shadows.traceSummary)} midtone={\(midtones.traceSummary)} highlight={\(highlights.traceSummary)} primary=\(primaryHueIndex.map { String($0) } ?? \"n/a\") secondary=\(secondaryHueIndex.map { String($0) } ?? \"n/a\") paletteSeparation=\(String(format: \"%.3f\", paletteSeparation)) spatialVariance=\(String(format: \"%.3f\", spatialColorVariance))"
+        let primary = primaryHueIndex.map { String($0) } ?? "n/a"
+        let secondary = secondaryHueIndex.map { String($0) } ?? "n/a"
+        let separation = String(format: "%.3f", paletteSeparation)
+        let spatialVariance = String(format: "%.3f", spatialColorVariance)
+        return "shadow={\(shadows.traceSummary)} midtone={\(midtones.traceSummary)} highlight={\(highlights.traceSummary)} primary=\(primary) secondary=\(secondary) paletteSeparation=\(separation) spatialVariance=\(spatialVariance)"
     }
 }
 
