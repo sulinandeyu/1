@@ -27,6 +27,21 @@ struct PhotographyDecision: Equatable, Sendable {
         with recipe: AutomaticEditingRecipe,
         analysis: PhotoAnalysis
     ) -> PhotographyDecision {
+        replacingRecipe(
+            with: recipe,
+            analysis: analysis,
+            adaptiveRegionalTonePlan: adaptiveRegionalTonePlan
+        )
+    }
+
+    /// Carries the exact regional plan selected by render feedback into the
+    /// final production decision.  Keeping the old two-argument overload makes
+    /// existing callers preserve their original plan explicitly.
+    func replacingRecipe(
+        with recipe: AutomaticEditingRecipe,
+        analysis: PhotoAnalysis,
+        adaptiveRegionalTonePlan regionalTonePlan: AdaptiveRegionalTonePlan?
+    ) -> PhotographyDecision {
         let refreshedTreatments = treatmentPlan.regionalTreatments.compactMap { treatment -> RegionalTreatment? in
             guard [.subject, .ground, .vegetation, .water, .architecture].contains(treatment.region) else {
                 if treatment.region == .sky {
@@ -84,7 +99,7 @@ struct PhotographyDecision: Equatable, Sendable {
             parameterEvidence: parameterEvidence.map { $0.refreshingActualValue(from: recipe) },
             recipeLifecycle: recipeLifecycle,
             aestheticPlan: aestheticPlan,
-            adaptiveRegionalTonePlan: adaptiveRegionalTonePlan
+            adaptiveRegionalTonePlan: regionalTonePlan
         )
     }
 }
@@ -163,6 +178,7 @@ enum PhotographyKnowledgeRuleID: String, Equatable, Hashable, Sendable {
     case productionMeasuredAutomaticEdit = "PT-PRODUCTION-001"
     case parameterFreedom = "PT-PARAMETER-FREEDOM-001"
     case autonomousJointOptimization = "PT-AUTOPHOTOGRAPHY-003"
+    case independentParameterOptimization = "PT-INDEPENDENT-SOLVER-004"
     case protectedRegionalBlend = "PT-QA-003"
     case parameterLifecycleAudit = "PT-QA-004"
     case attributedNeutralProtection = "PT-QA-005"

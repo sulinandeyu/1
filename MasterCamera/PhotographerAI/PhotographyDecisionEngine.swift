@@ -2771,7 +2771,8 @@ struct AdaptivePhotographyParameterSolver {
                     rules += [
                         .productionMeasuredAutomaticEdit,
                         .parameterFreedom,
-                        .autonomousJointOptimization
+                        .autonomousJointOptimization,
+                        .independentParameterOptimization
                     ]
                 }
             }

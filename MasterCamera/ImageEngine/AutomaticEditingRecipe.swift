@@ -765,16 +765,32 @@ struct AutomaticEditingRecipe: Equatable, Sendable {
                 tonalColorGrade.highlightNeutralProtection
             )
         return base + String(
-            format: " hsl8=%@/r%.3f/o%.3f/y%.3f/g%.3f/c%.3f/b%.3f/p%.3f/m%.3f rgbCurves=%@ tonalGrade=%@",
+            format: " hsl24=%@/R[%+.3f,%+.3f,%+.3f]/O[%+.3f,%+.3f,%+.3f]/Y[%+.3f,%+.3f,%+.3f]/G[%+.3f,%+.3f,%+.3f]/C[%+.3f,%+.3f,%+.3f]/B[%+.3f,%+.3f,%+.3f]/P[%+.3f,%+.3f,%+.3f]/M[%+.3f,%+.3f,%+.3f] rgbCurves=%@ tonalGrade=%@",
             hsl.mathMode.rawValue,
+            hsl.redHue,
             hsl.redSaturation,
+            hsl.redLuminance,
+            hsl.orangeHue,
             hsl.orangeSaturation,
+            hsl.orangeLuminance,
+            hsl.yellowHue,
             hsl.yellowSaturation,
+            hsl.yellowLuminance,
+            hsl.greenHue,
             hsl.greenSaturation,
+            hsl.greenLuminance,
+            hsl.cyanHue,
             hsl.cyanSaturation,
+            hsl.cyanLuminance,
+            hsl.blueHue,
             hsl.blueSaturation,
+            hsl.blueLuminance,
+            hsl.purpleHue,
             hsl.purpleSaturation,
+            hsl.purpleLuminance,
+            hsl.magentaHue,
             hsl.magentaSaturation,
+            hsl.magentaLuminance,
             rgb,
             grade
         )
@@ -821,10 +837,9 @@ extension AutomaticEditingRecipe {
         if previous.cinematicColorGradeMode != cinematicColorGradeMode {
             result.append("cinematicColorGradeMode:\(previous.cinematicColorGradeMode.rawValue)->\(cinematicColorGradeMode.rawValue)")
         }
-        append("yellowSaturation", previous.hsl.yellowSaturation, hsl.yellowSaturation)
-        append("yellowLuminance", previous.hsl.yellowLuminance, hsl.yellowLuminance)
-        append("greenSaturation", previous.hsl.greenSaturation, hsl.greenSaturation)
-        append("greenLuminance", previous.hsl.greenLuminance, hsl.greenLuminance)
+        for id in IndependentPhotographicParameterID.allCases where id.hslRangeIndex != nil {
+            append(id.rawValue, previous.value(for: id), value(for: id))
+        }
         if previous.hsl.mathMode != hsl.mathMode {
             result.append("hslMathMode:\(previous.hsl.mathMode.rawValue)->\(hsl.mathMode.rawValue)")
         }
@@ -839,6 +854,262 @@ extension AutomaticEditingRecipe {
         append("tonalMidtoneAmount", previous.tonalColorGrade.midtones.amount, tonalColorGrade.midtones.amount)
         append("tonalHighlightAmount", previous.tonalColorGrade.highlights.amount, tonalColorGrade.highlights.amount)
         return result.isEmpty ? ["unchanged"] : result
+    }
+}
+
+/// PT-INDEPENDENT-SOLVER-004 parameter registry.  This is the one searchable
+/// contract for the production recipe; it does not define a look or a scene
+/// preset.  Every coordinate maps to one renderer input and uses a step in the
+/// input's own unit.  Renderer-domain clamping remains in `clamped()`.
+enum IndependentPhotographicParameterID: String, CaseIterable, Hashable, Sendable {
+    case exposureEV, brightness, contrast, highlightAmount, shadowAmount
+    case blackPoint, whitePoint, shadowRollOff, lowerMidtoneLift, midtoneBias
+    case upperMidtoneSeparation, highlightRollOff, localContrastAmount
+    case saturation, vibrance, temperatureShift, tintShift, toneCurveAmount
+    case noiseReductionAmount, sharpeningAmount, vignetteIntensity
+    case backgroundSeparation, shadowZoneExposureEV, highlightZoneExposureEV
+    case luminanceMaskStrength
+
+    case redHue, redSaturation, redLuminance
+    case orangeHue, orangeSaturation, orangeLuminance
+    case yellowHue, yellowSaturation, yellowLuminance
+    case greenHue, greenSaturation, greenLuminance
+    case cyanHue, cyanSaturation, cyanLuminance
+    case blueHue, blueSaturation, blueLuminance
+    case purpleHue, purpleSaturation, purpleLuminance
+    case magentaHue, magentaSaturation, magentaLuminance
+
+    case rgbCurveIntensity
+    case redCurveShadow, redCurveMidtone, redCurveHighlight
+    case greenCurveShadow, greenCurveMidtone, greenCurveHighlight
+    case blueCurveShadow, blueCurveMidtone, blueCurveHighlight
+    case shadowGradeRed, shadowGradeGreen, shadowGradeBlue, shadowGradeAmount
+    case midtoneGradeRed, midtoneGradeGreen, midtoneGradeBlue, midtoneGradeAmount
+    case highlightGradeRed, highlightGradeGreen, highlightGradeBlue, highlightGradeAmount
+
+    var descriptor: IndependentPhotographicParameterDescriptor {
+        switch self {
+        case .exposureEV, .shadowZoneExposureEV, .highlightZoneExposureEV:
+            return .init(id: self, semantic: "exposure", unit: "EV", coarseStep: 0.24, fineStep: 0.035)
+        case .temperatureShift:
+            return .init(id: self, semantic: "white-balance-temperature", unit: "kelvin-delta", coarseStep: 280, fineStep: 35)
+        case .tintShift:
+            return .init(id: self, semantic: "white-balance-tint", unit: "relative", coarseStep: 0.08, fineStep: 0.01)
+        case .contrast:
+            return .init(id: self, semantic: "global-contrast", unit: "multiplier", coarseStep: 0.12, fineStep: 0.015)
+        case .saturation:
+            return .init(id: self, semantic: "global-saturation", unit: "multiplier", coarseStep: 0.12, fineStep: 0.015)
+        case .highlightAmount, .shadowAmount, .brightness, .blackPoint, .whitePoint,
+             .shadowRollOff, .lowerMidtoneLift, .midtoneBias, .upperMidtoneSeparation,
+             .highlightRollOff, .localContrastAmount, .vibrance, .toneCurveAmount,
+             .noiseReductionAmount, .sharpeningAmount, .vignetteIntensity,
+             .backgroundSeparation, .luminanceMaskStrength:
+            return .init(id: self, semantic: "tone-detail", unit: "relative", coarseStep: 0.10, fineStep: 0.0125)
+        case .redHue, .orangeHue, .yellowHue, .greenHue, .cyanHue, .blueHue,
+             .purpleHue, .magentaHue:
+            return .init(id: self, semantic: "hsl-hue", unit: "turn", coarseStep: 0.035, fineStep: 0.004)
+        case .redSaturation, .redLuminance, .orangeSaturation, .orangeLuminance,
+             .yellowSaturation, .yellowLuminance, .greenSaturation, .greenLuminance,
+             .cyanSaturation, .cyanLuminance, .blueSaturation, .blueLuminance,
+             .purpleSaturation, .purpleLuminance, .magentaSaturation, .magentaLuminance:
+            return .init(id: self, semantic: rawValue.contains("Saturation") ? "hsl-saturation" : "hsl-lightness", unit: "relative", coarseStep: 0.10, fineStep: 0.0125)
+        case .rgbCurveIntensity, .shadowGradeAmount, .midtoneGradeAmount, .highlightGradeAmount:
+            return .init(id: self, semantic: "colour-operation-amount", unit: "relative", coarseStep: 0.10, fineStep: 0.0125)
+        case .redCurveShadow, .redCurveMidtone, .redCurveHighlight,
+             .greenCurveShadow, .greenCurveMidtone, .greenCurveHighlight,
+             .blueCurveShadow, .blueCurveMidtone, .blueCurveHighlight:
+            return .init(id: self, semantic: "rgb-curve-anchor", unit: "encoded-srgb", coarseStep: 0.045, fineStep: 0.006)
+        case .shadowGradeRed, .shadowGradeGreen, .shadowGradeBlue,
+             .midtoneGradeRed, .midtoneGradeGreen, .midtoneGradeBlue,
+             .highlightGradeRed, .highlightGradeGreen, .highlightGradeBlue:
+            return .init(id: self, semantic: "tonal-colour-vector", unit: "relative", coarseStep: 0.10, fineStep: 0.0125)
+        }
+    }
+
+    var hslRangeIndex: Int? {
+        switch self {
+        case .redHue, .redSaturation, .redLuminance: return 0
+        case .orangeHue, .orangeSaturation, .orangeLuminance: return 1
+        case .yellowHue, .yellowSaturation, .yellowLuminance: return 2
+        case .greenHue, .greenSaturation, .greenLuminance: return 3
+        case .cyanHue, .cyanSaturation, .cyanLuminance: return 4
+        case .blueHue, .blueSaturation, .blueLuminance: return 5
+        case .purpleHue, .purpleSaturation, .purpleLuminance: return 6
+        case .magentaHue, .magentaSaturation, .magentaLuminance: return 7
+        default: return nil
+        }
+    }
+}
+
+struct IndependentPhotographicParameterDescriptor: Equatable, Sendable {
+    let id: IndependentPhotographicParameterID
+    let semantic: String
+    let unit: String
+    let coarseStep: Float
+    let fineStep: Float
+
+    func step(iteration: Int, consecutiveImprovementCount: Int) -> Float {
+        let refinement = pow(Float(0.5), Float(max(0, iteration - 1)))
+        let expansion = consecutiveImprovementCount >= 2 ? Float(1.6) : 1
+        return max(fineStep, coarseStep * refinement * expansion)
+    }
+}
+
+extension AutomaticEditingRecipe {
+    static let independentSearchRegistry = IndependentPhotographicParameterID.allCases.map(\.descriptor)
+
+    func value(for id: IndependentPhotographicParameterID) -> Float {
+        switch id {
+        case .exposureEV: return exposureEV
+        case .brightness: return brightness
+        case .contrast: return contrast
+        case .highlightAmount: return highlightAmount
+        case .shadowAmount: return shadowAmount
+        case .blackPoint: return blackPoint
+        case .whitePoint: return whitePoint
+        case .shadowRollOff: return shadowRollOff
+        case .lowerMidtoneLift: return lowerMidtoneLift
+        case .midtoneBias: return midtoneBias
+        case .upperMidtoneSeparation: return upperMidtoneSeparation
+        case .highlightRollOff: return highlightRollOff
+        case .localContrastAmount: return localContrastAmount
+        case .saturation: return saturation
+        case .vibrance: return vibrance
+        case .temperatureShift: return temperatureShift
+        case .tintShift: return tintShift
+        case .toneCurveAmount: return toneCurveAmount
+        case .noiseReductionAmount: return noiseReductionAmount
+        case .sharpeningAmount: return sharpeningAmount
+        case .vignetteIntensity: return vignetteIntensity
+        case .backgroundSeparation: return backgroundSeparation
+        case .shadowZoneExposureEV: return shadowZoneExposureEV
+        case .highlightZoneExposureEV: return highlightZoneExposureEV
+        case .luminanceMaskStrength: return luminanceMaskStrength
+        case .redHue: return hsl.redHue
+        case .redSaturation: return hsl.redSaturation
+        case .redLuminance: return hsl.redLuminance
+        case .orangeHue: return hsl.orangeHue
+        case .orangeSaturation: return hsl.orangeSaturation
+        case .orangeLuminance: return hsl.orangeLuminance
+        case .yellowHue: return hsl.yellowHue
+        case .yellowSaturation: return hsl.yellowSaturation
+        case .yellowLuminance: return hsl.yellowLuminance
+        case .greenHue: return hsl.greenHue
+        case .greenSaturation: return hsl.greenSaturation
+        case .greenLuminance: return hsl.greenLuminance
+        case .cyanHue: return hsl.cyanHue
+        case .cyanSaturation: return hsl.cyanSaturation
+        case .cyanLuminance: return hsl.cyanLuminance
+        case .blueHue: return hsl.blueHue
+        case .blueSaturation: return hsl.blueSaturation
+        case .blueLuminance: return hsl.blueLuminance
+        case .purpleHue: return hsl.purpleHue
+        case .purpleSaturation: return hsl.purpleSaturation
+        case .purpleLuminance: return hsl.purpleLuminance
+        case .magentaHue: return hsl.magentaHue
+        case .magentaSaturation: return hsl.magentaSaturation
+        case .magentaLuminance: return hsl.magentaLuminance
+        case .rgbCurveIntensity: return rgbCurves.intensity
+        case .redCurveShadow: return rgbCurves.red.shadow
+        case .redCurveMidtone: return rgbCurves.red.midtone
+        case .redCurveHighlight: return rgbCurves.red.highlight
+        case .greenCurveShadow: return rgbCurves.green.shadow
+        case .greenCurveMidtone: return rgbCurves.green.midtone
+        case .greenCurveHighlight: return rgbCurves.green.highlight
+        case .blueCurveShadow: return rgbCurves.blue.shadow
+        case .blueCurveMidtone: return rgbCurves.blue.midtone
+        case .blueCurveHighlight: return rgbCurves.blue.highlight
+        case .shadowGradeRed: return tonalColorGrade.shadows.red
+        case .shadowGradeGreen: return tonalColorGrade.shadows.green
+        case .shadowGradeBlue: return tonalColorGrade.shadows.blue
+        case .shadowGradeAmount: return tonalColorGrade.shadows.amount
+        case .midtoneGradeRed: return tonalColorGrade.midtones.red
+        case .midtoneGradeGreen: return tonalColorGrade.midtones.green
+        case .midtoneGradeBlue: return tonalColorGrade.midtones.blue
+        case .midtoneGradeAmount: return tonalColorGrade.midtones.amount
+        case .highlightGradeRed: return tonalColorGrade.highlights.red
+        case .highlightGradeGreen: return tonalColorGrade.highlights.green
+        case .highlightGradeBlue: return tonalColorGrade.highlights.blue
+        case .highlightGradeAmount: return tonalColorGrade.highlights.amount
+        }
+    }
+
+    func offsetting(_ id: IndependentPhotographicParameterID, by delta: Float) -> AutomaticEditingRecipe {
+        var result = self
+        switch id {
+        case .exposureEV: result.exposureEV += delta
+        case .brightness: result.brightness += delta
+        case .contrast: result.contrast += delta
+        case .highlightAmount: result.highlightAmount += delta
+        case .shadowAmount: result.shadowAmount += delta
+        case .blackPoint: result.blackPoint += delta
+        case .whitePoint: result.whitePoint += delta
+        case .shadowRollOff: result.shadowRollOff += delta
+        case .lowerMidtoneLift: result.lowerMidtoneLift += delta
+        case .midtoneBias: result.midtoneBias += delta
+        case .upperMidtoneSeparation: result.upperMidtoneSeparation += delta
+        case .highlightRollOff: result.highlightRollOff += delta
+        case .localContrastAmount: result.localContrastAmount += delta
+        case .saturation: result.saturation += delta
+        case .vibrance: result.vibrance += delta
+        case .temperatureShift: result.temperatureShift += delta
+        case .tintShift: result.tintShift += delta
+        case .toneCurveAmount: result.toneCurveAmount += delta
+        case .noiseReductionAmount: result.noiseReductionAmount += delta
+        case .sharpeningAmount: result.sharpeningAmount += delta
+        case .vignetteIntensity: result.vignetteIntensity += delta
+        case .backgroundSeparation: result.backgroundSeparation += delta
+        case .shadowZoneExposureEV: result.shadowZoneExposureEV += delta
+        case .highlightZoneExposureEV: result.highlightZoneExposureEV += delta
+        case .luminanceMaskStrength: result.luminanceMaskStrength += delta
+        case .redHue: result.hsl.redHue += delta
+        case .redSaturation: result.hsl.redSaturation += delta
+        case .redLuminance: result.hsl.redLuminance += delta
+        case .orangeHue: result.hsl.orangeHue += delta
+        case .orangeSaturation: result.hsl.orangeSaturation += delta
+        case .orangeLuminance: result.hsl.orangeLuminance += delta
+        case .yellowHue: result.hsl.yellowHue += delta
+        case .yellowSaturation: result.hsl.yellowSaturation += delta
+        case .yellowLuminance: result.hsl.yellowLuminance += delta
+        case .greenHue: result.hsl.greenHue += delta
+        case .greenSaturation: result.hsl.greenSaturation += delta
+        case .greenLuminance: result.hsl.greenLuminance += delta
+        case .cyanHue: result.hsl.cyanHue += delta
+        case .cyanSaturation: result.hsl.cyanSaturation += delta
+        case .cyanLuminance: result.hsl.cyanLuminance += delta
+        case .blueHue: result.hsl.blueHue += delta
+        case .blueSaturation: result.hsl.blueSaturation += delta
+        case .blueLuminance: result.hsl.blueLuminance += delta
+        case .purpleHue: result.hsl.purpleHue += delta
+        case .purpleSaturation: result.hsl.purpleSaturation += delta
+        case .purpleLuminance: result.hsl.purpleLuminance += delta
+        case .magentaHue: result.hsl.magentaHue += delta
+        case .magentaSaturation: result.hsl.magentaSaturation += delta
+        case .magentaLuminance: result.hsl.magentaLuminance += delta
+        case .rgbCurveIntensity: result.rgbCurves.intensity += delta
+        case .redCurveShadow: result.rgbCurves.red.shadow += delta
+        case .redCurveMidtone: result.rgbCurves.red.midtone += delta
+        case .redCurveHighlight: result.rgbCurves.red.highlight += delta
+        case .greenCurveShadow: result.rgbCurves.green.shadow += delta
+        case .greenCurveMidtone: result.rgbCurves.green.midtone += delta
+        case .greenCurveHighlight: result.rgbCurves.green.highlight += delta
+        case .blueCurveShadow: result.rgbCurves.blue.shadow += delta
+        case .blueCurveMidtone: result.rgbCurves.blue.midtone += delta
+        case .blueCurveHighlight: result.rgbCurves.blue.highlight += delta
+        case .shadowGradeRed: result.tonalColorGrade.shadows.red += delta
+        case .shadowGradeGreen: result.tonalColorGrade.shadows.green += delta
+        case .shadowGradeBlue: result.tonalColorGrade.shadows.blue += delta
+        case .shadowGradeAmount: result.tonalColorGrade.shadows.amount += delta
+        case .midtoneGradeRed: result.tonalColorGrade.midtones.red += delta
+        case .midtoneGradeGreen: result.tonalColorGrade.midtones.green += delta
+        case .midtoneGradeBlue: result.tonalColorGrade.midtones.blue += delta
+        case .midtoneGradeAmount: result.tonalColorGrade.midtones.amount += delta
+        case .highlightGradeRed: result.tonalColorGrade.highlights.red += delta
+        case .highlightGradeGreen: result.tonalColorGrade.highlights.green += delta
+        case .highlightGradeBlue: result.tonalColorGrade.highlights.blue += delta
+        case .highlightGradeAmount: result.tonalColorGrade.highlights.amount += delta
+        }
+        return result.clamped()
     }
 }
 

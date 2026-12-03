@@ -171,7 +171,8 @@ final class PhotoProcessingPipeline {
         )
         let finalDecision = selectedDecision.replacingRecipe(
             with: finalEdit.recipe,
-            analysis: analysis
+            analysis: analysis,
+            adaptiveRegionalTonePlan: finalEdit.regionalTonePlan
         )
         let qualityDuration = ProcessInfo.processInfo.systemUptime - qualityStart
         let totalDuration = ProcessInfo.processInfo.systemUptime - totalStart
@@ -1800,86 +1801,206 @@ final class PhotoProcessingPipeline {
         return changed && refined != original ? refined : nil
     }
 
-    /// PT-AUTOPHOTOGRAPHY-003 grouped coordinate proposals. Each iteration
-    /// explicitly explores increase/decrease/hold around the measured recipe.
-    /// The values below are search steps, not photographic-strength ceilings;
-    /// renderer-domain validity remains the only parameter boundary.
+    private struct ProductionParameterSearchState {
+        var lastAcceptedDirection: Int = 0
+        var consecutiveImprovementCount: Int = 0
+    }
+
+    private struct ProductionPhotographicSearchProposal {
+        let identifier: String
+        let recipe: AutomaticEditingRecipe
+        let regionalPlan: AdaptiveRegionalTonePlan?
+        let parameterID: IndependentPhotographicParameterID?
+        let direction: Int
+        let step: Float
+        let residuals: [String]
+    }
+
+    /// PT-INDEPENDENT-SOLVER-004 parameter-level coordinate proposals.  Every
+    /// candidate changes one global coordinate or one mask-backed regional
+    /// coordinate.  HSL coordinates start at zero and remain eligible whenever
+    /// the current image contains measurable pixels in that hue range.
     private func productionPhotographicFeedbackCandidates(
         from original: AutomaticEditingRecipe,
+        regionalPlan: AdaptiveRegionalTonePlan?,
         target: AdaptivePhotographyTarget,
         plan: AestheticPhotographyPlan?,
         source: PhotoAnalysis,
         rendered: PhotoAnalysis,
         regionImpacts: [PhotographyRegionImpact],
-        iteration: Int
-    ) -> [(identifier: String, recipe: AutomaticEditingRecipe, residuals: [String])] {
-        let measured = measuredAestheticFeedbackRecipe(
-            from: original,
-            target: target,
-            plan: plan,
-            rendered: rendered,
-            regionImpacts: regionImpacts
-        ) ?? original
-        let steps: [Float] = [0.16, 0.08, 0.04]
-        let step = steps[min(max(0, iteration - 1), steps.count - 1)]
-        var proposals: [(String, AutomaticEditingRecipe, [String])] = [
-            ("hold", original, ["hold"]),
-            ("measured-residual", measured, ["measuredResidual"])
+        iteration: Int,
+        searchStates: [IndependentPhotographicParameterID: ProductionParameterSearchState]
+    ) -> [ProductionPhotographicSearchProposal] {
+        _ = plan
+        _ = regionImpacts
+        let luminanceResidual = target.luminance - rendered.averageLuminance
+        let contrastResidual = target.contrast - rendered.contrastRange
+        let saturationResidual = target.saturation - rendered.averageSaturation
+        let hueCoverage = [
+            source.hueDistribution.red, source.hueDistribution.orange,
+            source.hueDistribution.yellow, source.hueDistribution.green,
+            source.hueDistribution.cyan, source.hueDistribution.blue,
+            source.hueDistribution.purple, source.hueDistribution.magenta
         ]
 
-        func tone(_ direction: Float) -> AutomaticEditingRecipe {
-            var recipe = measured
-            recipe.exposureEV += direction * step
-            recipe.toneCurveAmount += direction * step
-            recipe.upperMidtoneSeparation += direction * step * 0.72
-            recipe.localContrastAmount += direction * step * 0.55
-            return recipe.clamped()
-        }
-        proposals.append(("tone-increase", tone(1), ["tone:+"] ))
-        proposals.append(("tone-decrease", tone(-1), ["tone:-"] ))
-
-        func scaleColor(_ direction: Float) -> AutomaticEditingRecipe {
-            var recipe = measured
-            let scale = max(0, 1 + direction * step)
-            recipe.saturation *= scale
-            recipe.vibrance += direction * step
-            recipe.hsl.redSaturation *= scale
-            recipe.hsl.orangeSaturation *= scale
-            recipe.hsl.yellowSaturation *= scale
-            recipe.hsl.greenSaturation *= scale
-            recipe.hsl.cyanSaturation *= scale
-            recipe.hsl.blueSaturation *= scale
-            recipe.hsl.purpleSaturation *= scale
-            recipe.hsl.magentaSaturation *= scale
-            if !recipe.rgbCurves.isIdentity {
-                recipe.rgbCurves.intensity *= scale
+        func priority(for id: IndependentPhotographicParameterID) -> Float? {
+            if let range = id.hslRangeIndex {
+                let coverage = hueCoverage[range]
+                guard coverage >= 0.004 else { return nil }
+                let componentBias: Float
+                if id.rawValue.contains("Hue") {
+                    componentBias = iteration % 3 == 1 ? 0.24 : 0
+                } else if id.rawValue.contains("Saturation") {
+                    componentBias = iteration % 3 == 2 ? 0.24 : 0
+                } else {
+                    componentBias = iteration % 3 == 0 ? 0.24 : 0
+                }
+                return 1.1 + coverage * 8 + componentBias
             }
-            if !recipe.tonalColorGrade.isNeutral {
-                recipe.tonalColorGrade.shadows.amount *= scale
-                recipe.tonalColorGrade.midtones.amount *= scale
-                recipe.tonalColorGrade.highlights.amount *= scale
+            switch id {
+            case .exposureEV, .brightness:
+                return abs(luminanceResidual) * 8 + 1.2
+            case .contrast, .toneCurveAmount, .lowerMidtoneLift, .midtoneBias,
+                 .upperMidtoneSeparation, .localContrastAmount:
+                return abs(contrastResidual) * 7 + 1.0
+            case .highlightAmount, .highlightRollOff, .whitePoint, .highlightZoneExposureEV:
+                return source.highlightRatio * 4 + source.whiteRatio * 8 + 0.7
+            case .shadowAmount, .shadowRollOff, .blackPoint, .shadowZoneExposureEV:
+                return source.shadowRatio * 4 + source.blackRatio * 8 + 0.7
+            case .saturation, .vibrance:
+                return abs(saturationResidual) * 6 + source.hueDistribution.chromaticCoverage * 2 + 0.8
+            case .temperatureShift, .tintShift:
+                let zones = source.tonalColorDistribution
+                let confidence = max(
+                    zones.shadows.neutralConfidence,
+                    max(zones.midtones.neutralConfidence, zones.highlights.neutralConfidence)
+                )
+                return confidence >= 0.48 ? confidence + 0.7 : nil
+            case .rgbCurveIntensity, .redCurveShadow, .redCurveMidtone, .redCurveHighlight,
+                 .greenCurveShadow, .greenCurveMidtone, .greenCurveHighlight,
+                 .blueCurveShadow, .blueCurveMidtone, .blueCurveHighlight,
+                 .shadowGradeRed, .shadowGradeGreen, .shadowGradeBlue, .shadowGradeAmount,
+                 .midtoneGradeRed, .midtoneGradeGreen, .midtoneGradeBlue, .midtoneGradeAmount,
+                 .highlightGradeRed, .highlightGradeGreen, .highlightGradeBlue, .highlightGradeAmount:
+                return source.hueDistribution.chromaticCoverage >= 0.01
+                    ? 0.8 + source.tonalColorDistribution.paletteSeparation
+                    : nil
+            case .noiseReductionAmount:
+                return source.noiseEstimate > 0.02 ? source.noiseEstimate * 5 + 0.4 : nil
+            case .sharpeningAmount:
+                return source.detailScore < 0.75 ? (1 - source.detailScore) * 0.7 : nil
+            case .backgroundSeparation, .luminanceMaskStrength:
+                return source.spatialLuminanceVariance * 4 + 0.5
+            case .vignetteIntensity:
+                return 0.25
+            default:
+                return 0.45
             }
-            return recipe.clamped()
         }
-        proposals.append(("color-increase", scaleColor(1), ["color:+"] ))
-        proposals.append(("color-decrease", scaleColor(-1), ["color:-"] ))
 
-        func spatial(_ direction: Float) -> AutomaticEditingRecipe {
-            var recipe = measured
-            recipe.localContrastAmount += direction * step
-            recipe.backgroundSeparation += direction * step
-            recipe.midtoneBias += direction * step * 0.7
-            return recipe.clamped()
+        let scored = AutomaticEditingRecipe.independentSearchRegistry.compactMap { descriptor -> (IndependentPhotographicParameterDescriptor, Float)? in
+            guard let score = priority(for: descriptor.id) else { return nil }
+            return (descriptor, score)
         }
-        proposals.append(("spatial-increase", spatial(1), ["spatial:+"] ))
-        proposals.append(("spatial-decrease", spatial(-1), ["spatial:-"] ))
+        let tonal = scored.filter { $0.0.id.hslRangeIndex == nil && !$0.0.semantic.contains("colour") && !$0.0.semantic.contains("hsl") }
+            .sorted { $0.1 > $1.1 }
+        let colour = scored.filter { $0.0.id.hslRangeIndex != nil || $0.0.semantic.contains("colour") || $0.0.semantic.contains("hsl") }
+            .sorted { $0.1 > $1.1 }
 
-        // De-duplicate after renderer-domain clamping. A neutral unavailable
-        // module may make + and - identical; that is execution evidence, not a
-        // reason to fabricate a response.
-        var unique: [(identifier: String, recipe: AutomaticEditingRecipe, residuals: [String])] = []
-        for proposal in proposals where !unique.contains(where: { $0.recipe == proposal.1 }) {
-            unique.append((proposal.0, proposal.1, proposal.2))
+        func rotatingSelection(
+            _ values: [(IndependentPhotographicParameterDescriptor, Float)],
+            count: Int
+        ) -> [IndependentPhotographicParameterDescriptor] {
+            guard !values.isEmpty else { return [] }
+            let start = ((iteration - 1) * count) % values.count
+            return (0..<min(count, values.count)).map { values[(start + $0) % values.count].0 }
+        }
+
+        let selected = rotatingSelection(tonal, count: 3) + rotatingSelection(colour, count: 3)
+        var proposals = [ProductionPhotographicSearchProposal(
+            identifier: "hold",
+            recipe: original,
+            regionalPlan: regionalPlan,
+            parameterID: nil,
+            direction: 0,
+            step: 0,
+            residuals: ["hold"]
+        )]
+        for descriptor in selected {
+            let state = searchStates[descriptor.id] ?? ProductionParameterSearchState()
+            let step = descriptor.step(
+                iteration: iteration,
+                consecutiveImprovementCount: state.consecutiveImprovementCount
+            )
+            for direction in [-1, 1] {
+                let adjusted = original.offsetting(descriptor.id, by: Float(direction) * step)
+                guard adjusted != original else { continue }
+                proposals.append(ProductionPhotographicSearchProposal(
+                    identifier: "\(descriptor.id.rawValue):\(direction > 0 ? "+" : "-")",
+                    recipe: adjusted,
+                    regionalPlan: regionalPlan,
+                    parameterID: descriptor.id,
+                    direction: direction,
+                    step: step,
+                    residuals: [
+                        String(format: "%@=%+.4f", descriptor.id.rawValue, Float(direction) * step),
+                        "unit=\(descriptor.unit)",
+                        "semantic=\(descriptor.semantic)"
+                    ]
+                ))
+            }
+        }
+
+        // The regional plan is part of the same search state.  One reliable
+        // mask-backed region is probed per round, with one coordinate at a time.
+        if var regionalAdjustments = regionalPlan?.adjustments, !regionalAdjustments.isEmpty {
+            let index = (iteration - 1) % regionalAdjustments.count
+            let base = regionalAdjustments[index]
+            for direction in [-1, 1] {
+                var adjustment = base
+                let localStep: Float
+                let localID: String
+                switch iteration % 3 {
+                case 1:
+                    localStep = 0.18
+                    localID = "regionalExposureEV"
+                    adjustment.exposureEV += Float(direction) * localStep
+                case 2:
+                    localStep = 0.10
+                    localID = "regionalContrast"
+                    adjustment.contrast += Float(direction) * localStep
+                default:
+                    localStep = 0.10
+                    localID = "regionalSaturation"
+                    adjustment.saturation += Float(direction) * localStep
+                }
+                adjustment = adjustment.diagnosticClamped()
+                guard adjustment != base else { continue }
+                regionalAdjustments[index] = adjustment
+                let candidatePlan = AdaptiveRegionalTonePlan(
+                    adjustments: regionalAdjustments,
+                    evidence: (regionalPlan?.evidence ?? []) + [
+                        String(format: "PT-INDEPENDENT-SOLVER-004 %@ %@ %+.4f", base.region.rawValue, localID, Float(direction) * localStep)
+                    ]
+                )
+                proposals.append(ProductionPhotographicSearchProposal(
+                    identifier: "\(base.region.rawValue).\(localID):\(direction > 0 ? "+" : "-")",
+                    recipe: original,
+                    regionalPlan: candidatePlan,
+                    parameterID: nil,
+                    direction: direction,
+                    step: localStep,
+                    residuals: ["region=\(base.region.rawValue)", "parameter=\(localID)"]
+                ))
+                regionalAdjustments[index] = base
+            }
+        }
+
+        var unique: [ProductionPhotographicSearchProposal] = []
+        for proposal in proposals where !unique.contains(where: {
+            $0.recipe == proposal.recipe && $0.regionalPlan == proposal.regionalPlan
+        }) {
+            unique.append(proposal)
         }
         return unique
     }
@@ -1904,25 +2025,16 @@ final class PhotoProcessingPipeline {
         let endpointSafety = (
             1 - rendered.blackRatio * 3.2 - rendered.whiteRatio * 3.2
         ).clamped(to: 0...1)
-        let sourcePalette = source.tonalColorDistribution
-        let renderedPalette = rendered.tonalColorDistribution
-        let paletteRetention: Float
-        if source.hueDistribution.chromaticCoverage < 0.01 {
-            paletteRetention = 1
-        } else {
-            paletteRetention = (
-                rendered.hueDistribution.chromaticCoverage
-                    / max(0.01, source.hueDistribution.chromaticCoverage)
-            ).clamped(to: 0...1)
-        }
-        let separationProgress = (
-            0.5 + (renderedPalette.paletteSeparation - sourcePalette.paletteSeparation) * 2
-        ).clamped(to: 0...1)
-        return targetAttainment * 0.44
-            + regionalAttainment * 0.20
-            + endpointSafety * 0.20
-            + paletteRetention * 0.08
-            + separationProgress * 0.08
+        // This remains an engineering proxy, not a claim of human aesthetics.
+        // It intentionally contains neither source-similarity reward nor a
+        // generic "more colour separation is better" reward.  The latter was
+        // falsified by the autumn A/T evaluation: it preferred orange-heavy
+        // output over the accepted professional reference.  Colour coordinates
+        // may be adopted only when they improve the measured per-image target
+        // already included in targetAttainment.
+        return targetAttainment * 0.58
+            + regionalAttainment * 0.24
+            + endpointSafety * 0.18
     }
 
     private func shouldSelectMeasuredAestheticFeedback(
@@ -2591,6 +2703,7 @@ final class PhotoProcessingPipeline {
         data: Data,
         qualityCheck: QualityCheckResult,
         recipe: AutomaticEditingRecipe,
+        regionalTonePlan: AdaptiveRegionalTonePlan?,
         analysis: PhotoAnalysis?,
         fallbackReason: String?
     ) {
@@ -2599,13 +2712,14 @@ final class PhotoProcessingPipeline {
             var acceptedData = initialEditedData
             var acceptedQuality = initialQualityCheck
             var acceptedRecipe = initialRecipe
+            var acceptedRegionalPlan = adaptiveRegionalTonePlan
             var acceptedImpacts = try qualityService.measureRegionImpacts(
                 originalData: originalData,
                 editedData: initialEditedData,
                 analysis: analysis
             )
             var acceptedRegional = regionalPlanExecutionScore(
-                plan: adaptiveRegionalTonePlan,
+                plan: acceptedRegionalPlan,
                 impacts: acceptedImpacts
             )
             var acceptedObjective = productionJointObjective(
@@ -2616,90 +2730,132 @@ final class PhotoProcessingPipeline {
                 regionalAttainment: acceptedRegional
             )
             var feedbackHistory: [String] = []
+            var searchStates: [IndependentPhotographicParameterID: ProductionParameterSearchState] = [:]
+            var previewResponseCache: [String: (
+                quality: QualityCheckResult,
+                impacts: [PhotographyRegionImpact],
+                regional: Float,
+                score: Float
+            )] = [:]
             let previewOriginal = try renderer.renderEvaluationOriginal(
                 from: originalData,
                 maximumLongEdge: 640
             )
             let previewSource = try analyzer.analyzeImageQuality(data: previewOriginal)
 
-            // Coarse-to-fine grouped coordinate search. Every preview and the
+            // Coarse-to-fine independent coordinate search. Every preview and the
             // selected full-resolution verification are rendered from A; JPEG
             // results are never chained. Three iterations are a mobile resource
             // budget, not a photographic-strength limit.
             for iteration in 1...3 {
                 let proposals = productionPhotographicFeedbackCandidates(
                     from: acceptedRecipe,
+                    regionalPlan: acceptedRegionalPlan,
                     target: target,
                     plan: aestheticPlan,
                     source: analysis,
                     rendered: acceptedQuality.measuredAnalysis,
                     regionImpacts: acceptedImpacts,
-                    iteration: iteration
+                    iteration: iteration,
+                    searchStates: searchStates
                 )
                 let searchStart = ProcessInfo.processInfo.systemUptime
                 var previewWinner: (
                     identifier: String,
                     recipe: AutomaticEditingRecipe,
+                    regionalPlan: AdaptiveRegionalTonePlan?,
+                    parameterID: IndependentPhotographicParameterID?,
+                    direction: Int,
+                    step: Float,
                     score: Float,
                     residuals: [String]
                 )?
+                var previewAudit: [String] = []
                 for proposal in proposals {
-                    let previewData = try renderer.renderEvaluationPreview(
-                        from: originalData,
-                        recipe: proposal.recipe,
-                        analysis: analysis,
-                        adaptiveRegionalTonePlan: adaptiveRegionalTonePlan,
-                        maximumLongEdge: 640
+                    let cacheKey = proposal.recipe.traceSummary
+                        + "|regional=" + String(reflecting: proposal.regionalPlan)
+                    let response: (
+                        quality: QualityCheckResult,
+                        impacts: [PhotographyRegionImpact],
+                        regional: Float,
+                        score: Float
                     )
-                    let previewQuality = try qualityService.check(
-                        originalData: previewOriginal,
-                        editedData: previewData,
-                        sourceAnalysis: previewSource,
-                        expectedRegions: [],
-                        regionalExecutionDetails: [],
-                        intentionalNeutralToneRegions: []
-                    )
-                    let previewImpacts = try qualityService.measureRegionImpacts(
-                        originalData: previewOriginal,
-                        editedData: previewData,
-                        analysis: analysis
-                    )
-                    let previewRegional = regionalPlanExecutionScore(
-                        plan: adaptiveRegionalTonePlan,
-                        impacts: previewImpacts
-                    )
-                    let score = productionJointObjective(
-                        target: target,
-                        source: previewSource,
-                        rendered: previewQuality.measuredAnalysis,
-                        quality: previewQuality,
-                        regionalAttainment: previewRegional
-                    )
+                    if let cached = previewResponseCache[cacheKey] {
+                        response = cached
+                    } else {
+                        let previewData = try renderer.renderEvaluationPreview(
+                            from: originalData,
+                            recipe: proposal.recipe,
+                            analysis: analysis,
+                            adaptiveRegionalTonePlan: proposal.regionalPlan,
+                            maximumLongEdge: 640
+                        )
+                        let previewQuality = try qualityService.check(
+                            originalData: previewOriginal,
+                            editedData: previewData,
+                            sourceAnalysis: previewSource,
+                            expectedRegions: [],
+                            regionalExecutionDetails: [],
+                            intentionalNeutralToneRegions: proposal.regionalPlan?
+                                .intentionalNeutralToneRegions ?? []
+                        )
+                        let previewImpacts = try qualityService.measureRegionImpacts(
+                            originalData: previewOriginal,
+                            editedData: previewData,
+                            analysis: analysis
+                        )
+                        let previewRegional = regionalPlanExecutionScore(
+                            plan: proposal.regionalPlan,
+                            impacts: previewImpacts
+                        )
+                        let score = productionJointObjective(
+                            target: target,
+                            source: previewSource,
+                            rendered: previewQuality.measuredAnalysis,
+                            quality: previewQuality,
+                            regionalAttainment: previewRegional
+                        )
+                        response = (previewQuality, previewImpacts, previewRegional, score)
+                        previewResponseCache[cacheKey] = response
+                    }
+                    let score = response.score
+                    previewAudit.append(String(
+                        format: "%@{step=%.4f,score=%.4f,rgb=%.4f,quality=%@}",
+                        proposal.identifier,
+                        proposal.step,
+                        score,
+                        response.quality.processingImpact.normalizedMeanAbsoluteRGBDifference,
+                        response.quality.status.rawValue
+                    ))
                     if previewWinner == nil || score > previewWinner!.score {
                         previewWinner = (
                             proposal.identifier,
                             proposal.recipe,
+                            proposal.regionalPlan,
+                            proposal.parameterID,
+                            proposal.direction,
+                            proposal.step,
                             score,
                             proposal.residuals
                         )
                     }
                 }
                 guard let winner = previewWinner,
-                      winner.recipe != acceptedRecipe else { break }
+                      winner.recipe != acceptedRecipe || winner.regionalPlan != acceptedRegionalPlan else { break }
 
                 let feedbackData = try renderer.renderAutomaticEdit(
                     from: originalData,
                     recipe: winner.recipe,
                     analysis: analysis,
-                    adaptiveRegionalTonePlan: adaptiveRegionalTonePlan
+                    adaptiveRegionalTonePlan: winner.regionalPlan
                 )
                 let executionDetails = renderer.regionalExecutionDetails(
                     for: winner.recipe,
                     analysis: analysis,
-                    adaptiveRegionalTonePlan: adaptiveRegionalTonePlan
+                    adaptiveRegionalTonePlan: winner.regionalPlan
                 ) + renderer.adaptiveRegionalExecutionDetails(
                     analysis: analysis,
-                    plan: adaptiveRegionalTonePlan
+                    plan: winner.regionalPlan
                 )
                 let feedbackQuality = try qualityService.check(
                     originalData: originalData,
@@ -2707,7 +2863,7 @@ final class PhotoProcessingPipeline {
                     sourceAnalysis: analysis,
                     expectedRegions: expectedRegions,
                     regionalExecutionDetails: executionDetails,
-                    intentionalNeutralToneRegions: adaptiveRegionalTonePlan?
+                    intentionalNeutralToneRegions: winner.regionalPlan?
                         .intentionalNeutralToneRegions ?? []
                 )
                 let feedbackRegionImpacts = try qualityService.measureRegionImpacts(
@@ -2721,7 +2877,7 @@ final class PhotoProcessingPipeline {
                     edited: feedbackQuality.measuredAnalysis
                 )
                 let feedbackRegionalAttainment = regionalPlanExecutionScore(
-                    plan: adaptiveRegionalTonePlan,
+                    plan: winner.regionalPlan,
                     impacts: feedbackRegionImpacts
                 )
                 let feedbackObjective = productionJointObjective(
@@ -2738,29 +2894,50 @@ final class PhotoProcessingPipeline {
                     ProcessInfo.processInfo.systemUptime - searchStart
                 )
                 AppLogger.imageEngine.info(
-                    "PT-AUTOPHOTOGRAPHY-003 联合搜索 #\(iteration)：winner=\(winner.identifier, privacy: .public) directions=\(winner.residuals.joined(separator: ","), privacy: .public) previewObjective=\(winner.score) currentObjective=\(acceptedObjective) fullObjective=\(feedbackObjective) target=\(feedbackAttainment) regional=\(feedbackRegionalAttainment) quality=\(feedbackQuality.status.rawValue, privacy: .public) adopted=\(adopt) duration=\(feedbackDuration)ms"
+                    "PT-INDEPENDENT-SOLVER-004 参数级搜索 #\(iteration)：winner=\(winner.identifier, privacy: .public) directions=\(winner.residuals.joined(separator: ","), privacy: .public) previewObjective=\(winner.score) currentObjective=\(acceptedObjective) fullObjective=\(feedbackObjective) target=\(feedbackAttainment) regional=\(feedbackRegionalAttainment) quality=\(feedbackQuality.status.rawValue, privacy: .public) adopted=\(adopt) candidates=\(previewAudit.count) cache=\(previewResponseCache.count) duration=\(feedbackDuration)ms"
                 )
+                feedbackHistory.append("#\(iteration)-probes:" + previewAudit.joined(separator: ";"))
                 if adopt {
                     acceptedData = feedbackData
                     acceptedQuality = feedbackQuality
                     acceptedRecipe = winner.recipe
+                    acceptedRegionalPlan = winner.regionalPlan
                     acceptedImpacts = feedbackRegionImpacts
                     acceptedRegional = feedbackRegionalAttainment
                     acceptedObjective = feedbackObjective
                     feedbackHistory.append("#\(iteration):\(winner.identifier)")
-                } else { break }
+                    if let parameterID = winner.parameterID {
+                        var state = searchStates[parameterID] ?? ProductionParameterSearchState()
+                        if state.lastAcceptedDirection == winner.direction {
+                            state.consecutiveImprovementCount += 1
+                        } else {
+                            state.lastAcceptedDirection = winner.direction
+                            state.consecutiveImprovementCount = 1
+                        }
+                        searchStates[parameterID] = state
+                    }
+                } else {
+                    if let parameterID = winner.parameterID {
+                        var state = searchStates[parameterID] ?? ProductionParameterSearchState()
+                        state.consecutiveImprovementCount = 0
+                        state.lastAcceptedDirection = 0
+                        searchStates[parameterID] = state
+                    }
+                    break
+                }
             }
             return (
                 acceptedData,
                 acceptedQuality,
                 acceptedRecipe,
+                acceptedRegionalPlan,
                 analysis,
-                feedbackHistory.isEmpty ? nil : "PT-AUTOPHOTOGRAPHY-003 联合渲染反馈：" + feedbackHistory.joined(separator: " | ")
+                feedbackHistory.isEmpty ? nil : "PT-INDEPENDENT-SOLVER-004 参数级渲染反馈：" + feedbackHistory.joined(separator: " | ")
             )
         }
 
         guard initialQualityCheck.status == .failed else {
-            return (initialEditedData, initialQualityCheck, initialRecipe, analysis, nil)
+            return (initialEditedData, initialQualityCheck, initialRecipe, adaptiveRegionalTonePlan, analysis, nil)
         }
 
         AppLogger.imageEngine.warning(
@@ -2818,6 +2995,7 @@ final class PhotoProcessingPipeline {
                     correctiveData,
                     correctiveQualityCheck,
                     correctiveRecipe,
+                    adaptiveRegionalTonePlan,
                     analysis,
                     "V7 一次性修正：" + initialQualityCheck.issues.map(\.rawValue).joined(separator: ",")
                 )

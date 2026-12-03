@@ -338,6 +338,29 @@ final class CoreImageRendererHostedTests: XCTestCase {
         XCTAssertEqual(sourceProperties[kCGImagePropertyPixelHeight] as? NSNumber, outputProperties[kCGImagePropertyPixelHeight] as? NSNumber)
     }
 
+    func testIndependentHSLHueAndLightnessRespondFromZeroInApplePixels() throws {
+        let source = try productionJPEG(width: 176, height: 128, variant: .warmAccent)
+        var base = AutomaticEditingRecipe.naturalEnhancement
+        base.hsl.mathMode = .perceptualHSL
+        let huePositive = base.offsetting(.yellowHue, by: 0.05)
+        let hueNegative = base.offsetting(.yellowHue, by: -0.05)
+        let lightPositive = base.offsetting(.yellowLuminance, by: 0.16)
+        let lightNegative = base.offsetting(.yellowLuminance, by: -0.16)
+        let renderer = CoreImageRenderer()
+
+        let huePositivePixels = try renderer.renderAutomaticEdit(from: source, recipe: huePositive, analysis: nil)
+        let hueNegativePixels = try renderer.renderAutomaticEdit(from: source, recipe: hueNegative, analysis: nil)
+        let lightPositivePixels = try renderer.renderAutomaticEdit(from: source, recipe: lightPositive, analysis: nil)
+        let lightNegativePixels = try renderer.renderAutomaticEdit(from: source, recipe: lightNegative, analysis: nil)
+
+        XCTAssertGreaterThan(meanAbsoluteDifference(huePositivePixels, hueNegativePixels), 0.001)
+        XCTAssertGreaterThan(meanAbsoluteDifference(lightPositivePixels, lightNegativePixels), 0.001)
+        XCTAssertEqual(huePositive.hsl.greenHue, 0)
+        XCTAssertEqual(huePositive.hsl.yellowSaturation, 0)
+        XCTAssertEqual(lightPositive.exposureEV, base.exposureEV)
+        XCTAssertEqual(lightPositive.hsl.greenLuminance, 0)
+    }
+
     func testMeasuredSaturationChangeIsEvidenceNotAnAutomaticRejection() throws {
         let source = try productionJPEG(width: 176, height: 128, variant: .warmAccent)
         let edited = try saturationAdjustedJPEG(source, saturation: 2.8)

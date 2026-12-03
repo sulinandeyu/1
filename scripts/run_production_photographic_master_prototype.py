@@ -35,7 +35,7 @@ from PhotographyInverseSolver.cross_platform_oracle_contract import (
 SOURCE_ROOT = ROOT / "output" / "adobe_workflow_automation" / "20261127"
 MASK_ROOT = ROOT / "output" / "visual_photography_director_v1" / "01_scene_understanding"
 BLIND_ROOT = ROOT / "output" / "auto_enhancement_benchmark_v1" / "blind_assets"
-OUTPUT_ROOT = ROOT / "output" / "pt_autophotography_003_20261203"
+OUTPUT_ROOT = ROOT / "output" / "pt_independent_solver_004_20261204"
 SCENES = {
     "autumn_street": {
         "source": SOURCE_ROOT / "autumn_street" / "A_source_exact_copy.jpg",
@@ -806,12 +806,199 @@ def metric_summary(source: np.ndarray, output: np.ndarray) -> dict:
     }
 
 
+def preview_inputs(encoded: np.ndarray, masks: dict[str, np.ndarray], long_edge: int = 640):
+    scale = min(1.0, long_edge / max(encoded.shape[:2]))
+    if scale >= 0.999:
+        return encoded, masks
+    width = max(1, int(round(encoded.shape[1] * scale)))
+    height = max(1, int(round(encoded.shape[0] * scale)))
+    rgb = np.asarray(
+        Image.fromarray(np.rint(encoded * 255).astype(np.uint8), "RGB").resize(
+            (width, height), Image.Resampling.LANCZOS
+        ),
+        np.float32,
+    ) / 255.0
+    resized_masks = {
+        key: np.asarray(
+            Image.fromarray(np.rint(np.clip(mask, 0, 1) * 255).astype(np.uint8), "L").resize(
+                (width, height), Image.Resampling.BILINEAR
+            ),
+            np.float32,
+        ) / 255.0
+        for key, mask in masks.items()
+    }
+    return rgb, resized_masks
+
+
+def independent_engineering_objective(source_measurement: dict, rendered: np.ndarray) -> tuple[float, dict]:
+    """Engineering proxy only; never reported as human aesthetic preference."""
+    measured = analyse(rendered)
+    target_luminance = clamp(
+        source_measurement["average_luminance"]
+        + (source_measurement["luminance_quantiles"][3] - source_measurement["average_luminance"]) * 0.18,
+        0.08,
+        0.90,
+    )
+    target_contrast = clamp(
+        source_measurement["contrast_p90_p10"]
+        + max(0.0, 0.72 - source_measurement["contrast_p90_p10"]) * 0.38,
+        0.18,
+        0.92,
+    )
+    endpoint_penalty = max(0.0, measured["black_ratio"] - 0.16) * 5.0
+    endpoint_penalty += max(0.0, measured["white_ratio"] - 0.12) * 5.0
+    tonal = 1.0 - abs(measured["average_luminance"] - target_luminance) * 1.3
+    tonal -= abs(measured["contrast_p90_p10"] - target_contrast) * 1.2
+    color_organization = clamp(
+        measured["palette_separation"] * 1.8
+        + measured["spatial_color_variance"] * 1.6,
+        0.0,
+        1.0,
+    )
+    # The first PT-INDEPENDENT-SOLVER-004 run proved that rewarding generic
+    # palette separation selects orange-heavy output over the professional T.
+    # Keep it as diagnostic evidence, but do not use it as aesthetic truth.
+    score = tonal - endpoint_penalty
+    return score, {
+        "target_luminance": target_luminance,
+        "target_contrast": target_contrast,
+        "rendered": measured,
+        "endpoint_penalty": endpoint_penalty,
+        "color_organization": color_organization,
+        "score": score,
+    }
+
+
+def monotonic_curve(values: list[float]) -> list[float]:
+    result = np.clip(np.asarray(values, np.float32), 0, 1)
+    for index in range(1, len(result)):
+        result[index] = max(result[index], min(1.0, result[index - 1] + 0.002))
+    return result.tolist()
+
+
+def independent_coordinate_search(
+    source: np.ndarray,
+    masks: dict[str, np.ndarray],
+    initial: dict,
+    stage: str,
+) -> tuple[dict, list[dict]]:
+    preview, preview_masks = preview_inputs(source, masks)
+    source_measurement = analyse(preview)
+    current = deepcopy(initial)
+    current_pixels = render_tiled(preview, preview_masks, current)
+    current_score, current_evidence = independent_engineering_objective(source_measurement, current_pixels)
+    probes: list[dict] = []
+    coordinates: list[tuple[str, float, callable]] = []
+
+    if stage == "tone":
+        coordinates.append(("exposure_ev", 0.24, lambda p, d: p.__setitem__("exposure_ev", p["exposure_ev"] + d)))
+        for anchor in range(1, 6):
+            coordinates.append((
+                f"master_curve[{anchor}]", 0.045,
+                lambda p, d, anchor=anchor: p.__setitem__(
+                    "master_curve", monotonic_curve([
+                        value + (d if index == anchor else 0.0)
+                        for index, value in enumerate(p["master_curve"])
+                    ])
+                ),
+            ))
+    elif stage == "color":
+        for hue_index, coverage in enumerate(source_measurement["hue_ratios"]):
+            if coverage < 0.004:
+                continue
+            for component, step in ((0, 0.035), (1, 0.10), (2, 0.10)):
+                coordinates.append((
+                    f"hsl[{hue_index}][{component}]", step,
+                    lambda p, d, h=hue_index, c=component: p["hsl"][h].__setitem__(c, p["hsl"][h][c] + d),
+                ))
+        if initial["rgb_intensity"] > 0:
+            coordinates.append(("rgb_intensity", 0.10, lambda p, d: p.__setitem__("rgb_intensity", p["rgb_intensity"] + d)))
+            for channel in range(3):
+                for anchor in (1, 3, 5):
+                    coordinates.append((
+                        f"rgb_curves[{channel}][{anchor}]", 0.045,
+                        lambda p, d, channel=channel, anchor=anchor: p["rgb_curves"][channel].__setitem__(
+                            anchor, p["rgb_curves"][channel][anchor] + d
+                        ),
+                    ))
+    elif stage == "local":
+        for index, regional in enumerate(initial["regional"]):
+            for field, step in (("exposure_ev", 0.18), ("contrast", 0.10), ("saturation", 0.10)):
+                coordinates.append((
+                    f"regional[{index}].{field}", step,
+                    lambda p, d, index=index, field=field: p["regional"][index].__setitem__(
+                        field, p["regional"][index][field] + d
+                    ),
+                ))
+
+    for identifier, coarse_step, mutate in coordinates:
+        best_direction = 0
+        best_contract = current
+        best_score = current_score
+        best_evidence = current_evidence
+        for direction in (-1, 1):
+            proposal = deepcopy(current)
+            mutate(proposal, direction * coarse_step)
+            proposal["exposure_ev"] = clamp(proposal["exposure_ev"], -10, 10)
+            proposal["rgb_intensity"] = clamp(proposal["rgb_intensity"], 0, 1)
+            proposal["hsl"] = np.clip(np.asarray(proposal["hsl"], np.float32), [-0.5, -1, -1], [0.5, 1, 1]).tolist()
+            for row in proposal["rgb_curves"]:
+                row[:] = monotonic_curve(row)
+            for regional in proposal["regional"]:
+                regional["exposure_ev"] = clamp(regional["exposure_ev"], -10, 10)
+                regional["contrast"] = clamp(regional["contrast"], 0, 4)
+                regional["saturation"] = clamp(regional["saturation"], 0, 2)
+            pixels = render_tiled(preview, preview_masks, proposal)
+            score, evidence = independent_engineering_objective(source_measurement, pixels)
+            probes.append({
+                "stage": stage,
+                "parameter": identifier,
+                "direction": direction,
+                "step": coarse_step,
+                "score": score,
+                "accepted": False,
+                "evidence": evidence,
+            })
+            if score > best_score + 0.0001:
+                best_direction = direction
+                best_contract = proposal
+                best_score = score
+                best_evidence = evidence
+        if best_direction:
+            current = best_contract
+            current_score = best_score
+            current_evidence = best_evidence
+            probes[-(1 if probes[-1]["direction"] == best_direction else 2)]["accepted"] = True
+            # One parameter-specific refinement from the accumulated recipe.
+            fine_step = coarse_step * 0.5
+            proposal = deepcopy(current)
+            mutate(proposal, best_direction * fine_step)
+            proposal["hsl"] = np.clip(np.asarray(proposal["hsl"], np.float32), [-0.5, -1, -1], [0.5, 1, 1]).tolist()
+            for row in proposal["rgb_curves"]:
+                row[:] = monotonic_curve(row)
+            pixels = render_tiled(preview, preview_masks, proposal)
+            score, evidence = independent_engineering_objective(source_measurement, pixels)
+            accepted = score > current_score + 0.0001
+            probes.append({
+                "stage": stage,
+                "parameter": identifier,
+                "direction": best_direction,
+                "step": fine_step,
+                "score": score,
+                "accepted": accepted,
+                "evidence": evidence,
+            })
+            if accepted:
+                current, current_score, current_evidence = proposal, score, evidence
+    return current, probes
+
+
 def main() -> int:
     OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
     overview_panels = []
     report = {
         "status": "WINDOWS_CONTRACT_PROJECTION_NOT_APPLE_CORE_IMAGE",
-        "rule_ids": ["PT-PRODUCTION-001", "PT-RENDER-001", "PT-PARAMETER-FREEDOM-001", "PT-AUTOPHOTOGRAPHY-003"],
+        "rule_ids": ["PT-PRODUCTION-001", "PT-RENDER-001", "PT-PARAMETER-FREEDOM-001", "PT-AUTOPHOTOGRAPHY-003", "PT-INDEPENDENT-SOLVER-004"],
         "target_usage": "T is post-hoc evaluation only; it is not supplied to analysis or parameter solving.",
         "scenes": {},
     }
@@ -893,6 +1080,28 @@ def main() -> int:
         selected_path = scene_dir / "SELECTED_provisional_windows.jpg"
         save_jpeg(selected_path, selected)
         selected_contract = candidate_contracts[selected_identifier]
+        tone_contract, tone_search = independent_coordinate_search(
+            source, masks, selected_contract, "tone"
+        )
+        tone_pixels = render_tiled(source, masks, tone_contract)
+        color_contract, color_search = independent_coordinate_search(
+            source, masks, tone_contract, "color"
+        )
+        color_pixels = render_tiled(source, masks, color_contract)
+        local_contract, local_search = independent_coordinate_search(
+            source, masks, color_contract, "local"
+        )
+        local_pixels = render_tiled(source, masks, local_contract)
+        final_contract = local_contract
+        final_pixels = local_pixels
+        tone_path = scene_dir / "STAGE_tone_independent_windows.jpg"
+        color_path = scene_dir / "STAGE_color_independent_windows.jpg"
+        local_path = scene_dir / "STAGE_local_independent_windows.jpg"
+        final_path = scene_dir / "NEW_B_independent_solver_windows.jpg"
+        save_jpeg(tone_path, tone_pixels)
+        save_jpeg(color_path, color_pixels)
+        save_jpeg(local_path, local_pixels)
+        save_jpeg(final_path, final_pixels)
         tone_only_contract = deepcopy(selected_contract)
         tone_only_contract["rgb_curves"] = identity_contract()["rgb_curves"]
         tone_only_contract["rgb_intensity"] = 0.0
@@ -917,6 +1126,11 @@ def main() -> int:
             ablation_paths[identifier] = path
         contact_inputs.append((f"SELECTED provisional: {selected_identifier}", selected_path))
         contact_inputs.extend([
+            ("independent tone", tone_path),
+            ("independent color", color_path),
+            ("independent local/final", final_path),
+        ])
+        contact_inputs.extend([
             ("tone only", ablation_paths["tone_only"]),
             ("color only", ablation_paths["color_only"]),
             ("local light only", ablation_paths["local_light_only"]),
@@ -928,10 +1142,11 @@ def main() -> int:
             shutil.copyfile(target_path, copied_target)
             contact_inputs.append(("T post-hoc reference", copied_target))
             target = load_rgb(target_path)
-            if target.shape == selected.shape:
+            if target.shape == final_pixels.shape:
                 target_record = {
                     "sha256": sha256(target_path),
-                    "selected_to_target_rgb_mae": float(np.mean(np.abs(selected - target))),
+                    "previous_selected_to_target_rgb_mae": float(np.mean(np.abs(selected - target))),
+                    "independent_final_to_target_rgb_mae": float(np.mean(np.abs(final_pixels - target))),
                     "candidate_to_target_rgb_mae": {
                         identifier: float(np.mean(np.abs(pixels - target)))
                         for identifier, pixels in rendered_candidates.items()
@@ -944,11 +1159,11 @@ def main() -> int:
         make_contact(contact_inputs, comparison_path)
         overview_panels.extend([
             (f"{scene} A", a_path),
-            (f"{scene} CURRENT", current_path),
-            (f"{scene} C1", candidate_paths["joint_balanced"]),
-            (f"{scene} C2", candidate_paths["joint_depth"]),
-            (f"{scene} C3", candidate_paths["joint_open_hierarchy"]),
-            (f"{scene} SELECTED", selected_path),
+            (f"{scene} PREVIOUS", selected_path),
+            (f"{scene} TONE", tone_path),
+            (f"{scene} COLOR", color_path),
+            (f"{scene} LOCAL", local_path),
+            (f"{scene} NEW", final_path),
         ])
         scene_report = {
             "source": {"path": str(source_path), "sha256": sha256(source_path)},
@@ -966,6 +1181,19 @@ def main() -> int:
             "target_exploration_status": exploration_status,
             "selected_identifier": selected_identifier,
             "selection_basis": "provisional_engineering_proxy_only_not_aesthetic_preference",
+            "independent_solver": {
+                "tone_contract": tone_contract,
+                "color_contract": color_contract,
+                "local_and_final_contract": final_contract,
+                "tone_search": tone_search,
+                "color_search": color_search,
+                "local_search": local_search,
+                "tone_metrics": metric_summary(source, tone_pixels),
+                "color_metrics": metric_summary(source, color_pixels),
+                "local_metrics": metric_summary(source, local_pixels),
+                "final_metrics": metric_summary(source, final_pixels),
+                "status": "engineering_proxy_selected_pending_human_aesthetic_review",
+            },
             "selection_evidence": [
                 {"identifier": identifier, "engineering_signal": score, "endpoint_damage": damage}
                 for score, identifier, damage in eligible
@@ -978,14 +1206,14 @@ def main() -> int:
             json.dumps(scene_report, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         report["scenes"][scene] = scene_report
-    make_contact(overview_panels, OUTPUT_ROOT / "all_scene_A_OLD_NEW_overview.jpg", max_width=420)
+    make_contact(overview_panels, OUTPUT_ROOT / "all_scene_A_PREVIOUS_STAGES_NEW_overview.jpg", max_width=420)
     (OUTPUT_ROOT / "execution_evidence.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     (OUTPUT_ROOT / "README.txt").write_text(
         "Windows contract projection only; not Apple Core Image or iPhone evidence.\n"
-        "CURRENT and all three candidates read only A and locally available masks. Autumn T is copied and compared only after all candidates are rendered.\n"
-        "Candidate selection is a provisional engineering proxy, not a professional aesthetic score.\n"
+        "All candidates and independent-search stages read only A and locally available masks. Autumn T is copied and compared only after every stage is rendered.\n"
+        "The independent solver probes tone, valid 24-HSL coordinates and local controls separately. Selection remains a provisional engineering proxy, not a professional aesthetic score.\n"
         "Human aesthetic status: pending_human_review.\n",
         encoding="utf-8",
     )

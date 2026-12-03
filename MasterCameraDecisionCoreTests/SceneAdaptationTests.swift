@@ -283,6 +283,7 @@ final class SceneAdaptationTests: XCTestCase {
                 || failed.recipe.toneCurveAmount > 0.001
         )
         XCTAssertTrue(failed.parameterEvidence.contains { $0.knowledgeRuleIDs.contains(.parameterFreedom) })
+        XCTAssertTrue(failed.parameterEvidence.contains { $0.knowledgeRuleIDs.contains(.independentParameterOptimization) })
         XCTAssertFalse(failed.recipeLifecycle.contains { $0.stage == "colorIntegrityGuards" })
     }
 
@@ -4658,6 +4659,94 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertFalse(DiagnosticBatchComparisonPolicy.blindCandidateIdentifiers.contains("V2-AUTO"))
         XCTAssertTrue(DiagnosticBatchComparisonPolicy.labeledComparisonIdentifiers.contains("A"))
         XCTAssertTrue(DiagnosticBatchComparisonPolicy.labeledComparisonIdentifiers.contains("V2-AUTO"))
+    }
+
+    func testIndependentSearchRegistryContainsAllTwentyFourHSLCoordinates() {
+        let hsl = AutomaticEditingRecipe.independentSearchRegistry.filter {
+            $0.id.hslRangeIndex != nil
+        }
+
+        XCTAssertEqual(hsl.count, 24)
+        XCTAssertEqual(Set(hsl.map(\.id)).count, 24)
+        XCTAssertEqual(hsl.filter { $0.semantic == "hsl-hue" }.count, 8)
+        XCTAssertEqual(hsl.filter { $0.semantic == "hsl-saturation" }.count, 8)
+        XCTAssertEqual(hsl.filter { $0.semantic == "hsl-lightness" }.count, 8)
+    }
+
+    func testZeroHSLHueAndLightnessCanExploreIndependentlyInBothDirections() {
+        let base = AutomaticEditingRecipe.naturalEnhancement
+        let positiveHue = base.offsetting(.yellowHue, by: 0.035)
+        let negativeHue = base.offsetting(.yellowHue, by: -0.035)
+        let positiveLightness = base.offsetting(.yellowLuminance, by: 0.10)
+        let negativeLightness = base.offsetting(.yellowLuminance, by: -0.10)
+
+        XCTAssertEqual(positiveHue.hsl.yellowHue, 0.035, accuracy: 0.0001)
+        XCTAssertEqual(negativeHue.hsl.yellowHue, -0.035, accuracy: 0.0001)
+        XCTAssertEqual(positiveLightness.hsl.yellowLuminance, 0.10, accuracy: 0.0001)
+        XCTAssertEqual(negativeLightness.hsl.yellowLuminance, -0.10, accuracy: 0.0001)
+        XCTAssertEqual(positiveHue.hsl.greenHue, 0)
+        XCTAssertEqual(positiveHue.hsl.yellowSaturation, 0)
+        XCTAssertEqual(positiveLightness.exposureEV, base.exposureEV)
+        XCTAssertEqual(positiveLightness.hsl.greenLuminance, 0)
+    }
+
+    func testIndependentToneCoordinateDoesNotBindExposureCurveAndContrast() {
+        var base = AutomaticEditingRecipe.naturalEnhancement
+        base.toneCurveAmount = 0.31
+        base.contrast = 1.17
+        base.localContrastAmount = 0.22
+
+        let changed = base.offsetting(.exposureEV, by: 0.24)
+
+        XCTAssertEqual(changed.exposureEV, 0.24, accuracy: 0.0001)
+        XCTAssertEqual(changed.toneCurveAmount, base.toneCurveAmount)
+        XCTAssertEqual(changed.contrast, base.contrast)
+        XCTAssertEqual(changed.localContrastAmount, base.localContrastAmount)
+    }
+
+    func testIndependentParametersUseUnitSpecificAdaptiveSearchSteps() {
+        let exposure = IndependentPhotographicParameterID.exposureEV.descriptor
+        let temperature = IndependentPhotographicParameterID.temperatureShift.descriptor
+        let hue = IndependentPhotographicParameterID.greenHue.descriptor
+
+        XCTAssertNotEqual(exposure.coarseStep, hue.coarseStep)
+        XCTAssertGreaterThan(temperature.coarseStep, exposure.coarseStep)
+        XCTAssertLessThan(exposure.step(iteration: 3, consecutiveImprovementCount: 0), exposure.coarseStep)
+        XCTAssertGreaterThan(
+            exposure.step(iteration: 1, consecutiveImprovementCount: 2),
+            exposure.step(iteration: 1, consecutiveImprovementCount: 0)
+        )
+    }
+
+    func testFinalDecisionCanCarryFeedbackSelectedRegionalPlan() {
+        let mask = NormalizedPhotoMask(width: 2, height: 2, pixels: Data([255, 255, 0, 0]))
+        let analysis = fixture(
+            labels: ["outdoor"],
+            groundMask: mask,
+            groundStatistics: regionStatistics(
+                luminance: 0.58,
+                contrast: 0.45,
+                saturation: 0.08,
+                red: 0.57,
+                green: 0.58,
+                blue: 0.59
+            )
+        )
+        let original = decision(for: analysis)
+        let adjustment = ManualRegionalToneAdjustment(region: .ground, exposureEV: -0.3)
+        let feedbackPlan = AdaptiveRegionalTonePlan(
+            adjustments: [adjustment],
+            evidence: ["PT-INDEPENDENT-SOLVER-004 test"]
+        )
+
+        let replaced = original.replacingRecipe(
+            with: original.recipe,
+            analysis: analysis,
+            adaptiveRegionalTonePlan: feedbackPlan
+        )
+
+        XCTAssertEqual(replaced.adaptiveRegionalTonePlan, feedbackPlan)
+        XCTAssertEqual(replaced.adaptiveRegionalTonePlan?.adjustments.first?.exposureEV, -0.3)
     }
 
     private func decision(for analysis: PhotoAnalysis) -> PhotographyDecision {
