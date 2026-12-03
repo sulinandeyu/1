@@ -3594,7 +3594,8 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertTrue(diagnostic.recipe.tonalColorGrade.isNeutral)
         XCTAssertEqual(diagnostic.recipe.colorGradeIntensity, 0, accuracy: 0.0001)
         XCTAssertEqual(diagnostic.recipe.shadowCoolAmount, 0, accuracy: 0.0001)
-        XCTAssertGreaterThan(diagnostic.recipe.toneCurveAmount, 0.05)
+        XCTAssertLessThan(profile.resolvedTarget.luminance, analysis.averageLuminance)
+        XCTAssertLessThan(diagnostic.recipe.exposureEV, 0)
         XCTAssertEqual(diagnostic.recipe.cinematicColorGradeMode, .legacy)
     }
 
@@ -3628,7 +3629,8 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertEqual(diagnostic.recipe.shadowCoolAmount, 0, accuracy: 0.0001)
         XCTAssertTrue(diagnostic.recipe.rgbCurves.isIdentity)
         XCTAssertTrue(diagnostic.recipe.tonalColorGrade.isNeutral)
-        XCTAssertGreaterThan(diagnostic.recipe.toneCurveAmount, 0.05)
+        XCTAssertLessThan(profile.resolvedTarget.luminance, analysis.averageLuminance)
+        XCTAssertLessThan(diagnostic.recipe.exposureEV, 0)
         XCTAssertEqual(diagnostic.recipe.skinTextureProtection, 0)
         XCTAssertEqual(diagnostic.recipe.faceExposureEV, 0)
     }
