@@ -245,6 +245,14 @@ struct AdaptiveRegionalTonePlan: Equatable, Sendable {
     }
 }
 
+/// The source image and analysis are constant within one chooseFinalEdit call.
+/// A formatted trace omits controls and rounds others, so only the full inputs
+/// can establish that a previously measured preview is reusable.
+struct PhotographyPreviewInput: Equatable, Sendable {
+    let recipe: AutomaticEditingRecipe
+    let regionalPlan: AdaptiveRegionalTonePlan?
+}
+
 /// Records where a dynamically solved recipe was changed before rendering.
 /// These snapshots are diagnostic evidence only; they never provide a second
 /// parameter source. The final entry is the exact global recipe sent to the

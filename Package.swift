@@ -35,6 +35,7 @@ let package = Package(
                 "Analysis/PhotoProblemDetector.swift",
                 "ImageEngine/AutomaticEditingRecipe.swift",
                 "ImageEngine/CinematicImagingEngines.swift",
+                "ImageEngine/DisplayRGBFilmCube.swift",
                 "PhotographerAI/PhotographyDecision.swift",
                 "PhotographerAI/PhotographyDecisionEngine.swift",
                 "PhotographerAI/PhotographyReferenceMatcher.swift",

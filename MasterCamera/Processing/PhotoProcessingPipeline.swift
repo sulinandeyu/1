@@ -2731,12 +2731,13 @@ final class PhotoProcessingPipeline {
             )
             var feedbackHistory: [String] = []
             var searchStates: [IndependentPhotographicParameterID: ProductionParameterSearchState] = [:]
-            var previewResponseCache: [String: (
+            typealias PreviewResponse = (
                 quality: QualityCheckResult,
                 impacts: [PhotographyRegionImpact],
                 regional: Float,
                 score: Float
-            )] = [:]
+            )
+            var previewResponseCache: [(input: PhotographyPreviewInput, response: PreviewResponse)] = []
             let previewOriginal = try renderer.renderEvaluationOriginal(
                 from: originalData,
                 maximumLongEdge: 640
@@ -2772,16 +2773,13 @@ final class PhotoProcessingPipeline {
                 )?
                 var previewAudit: [String] = []
                 for proposal in proposals {
-                    let cacheKey = proposal.recipe.traceSummary
-                        + "|regional=" + String(reflecting: proposal.regionalPlan)
-                    let response: (
-                        quality: QualityCheckResult,
-                        impacts: [PhotographyRegionImpact],
-                        regional: Float,
-                        score: Float
+                    let input = PhotographyPreviewInput(
+                        recipe: proposal.recipe,
+                        regionalPlan: proposal.regionalPlan
                     )
-                    if let cached = previewResponseCache[cacheKey] {
-                        response = cached
+                    let response: PreviewResponse
+                    if let cached = previewResponseCache.first(where: { $0.input == input }) {
+                        response = cached.response
                     } else {
                         let previewData = try renderer.renderEvaluationPreview(
                             from: originalData,
@@ -2816,7 +2814,7 @@ final class PhotoProcessingPipeline {
                             regionalAttainment: previewRegional
                         )
                         response = (previewQuality, previewImpacts, previewRegional, score)
-                        previewResponseCache[cacheKey] = response
+                        previewResponseCache.append((input: input, response: response))
                     }
                     let score = response.score
                     previewAudit.append(String(

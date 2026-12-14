@@ -4704,6 +4704,33 @@ final class SceneAdaptationTests: XCTestCase {
         XCTAssertEqual(changed.localContrastAmount, base.localContrastAmount)
     }
 
+    func testPreviewCacheDistinguishesUnloggedRoundedAndRegionalChanges() {
+        let base = AutomaticEditingRecipe.naturalEnhancement
+        let hold = PhotographyPreviewInput(recipe: base, regionalPlan: nil)
+        XCTAssertEqual(hold, PhotographyPreviewInput(recipe: base, regionalPlan: nil))
+
+        // These independent probes previously reused the hold response because
+        // the trace omitted the field or rounded the value to three decimals.
+        let probes: [(IndependentPhotographicParameterID, Float)] = [
+            (.brightness, 0.10), (.blackPoint, 0.10), (.whitePoint, -0.10),
+            (.midtoneBias, 0.10), (.localContrastAmount, 0.10), (.exposureEV, 0.0004)
+        ]
+        for (id, delta) in probes {
+            let probe = PhotographyPreviewInput(recipe: base.offsetting(id, by: delta), regionalPlan: nil)
+            XCTAssertNotEqual(probe, hold, id.rawValue)
+        }
+
+        func local(_ ev: Float) -> PhotographyPreviewInput {
+            PhotographyPreviewInput(recipe: base, regionalPlan: AdaptiveRegionalTonePlan(
+                adjustments: [ManualRegionalToneAdjustment(region: .ground, exposureEV: ev)],
+                evidence: []
+            ))
+        }
+        XCTAssertNotEqual(hold, local(-0.2))
+        XCTAssertNotEqual(local(-0.2), local(0.2))
+        XCTAssertEqual(local(-0.2), local(-0.2))
+    }
+
     func testIndependentParametersUseUnitSpecificAdaptiveSearchSteps() {
         let exposure = IndependentPhotographicParameterID.exposureEV.descriptor
         let temperature = IndependentPhotographicParameterID.temperatureShift.descriptor

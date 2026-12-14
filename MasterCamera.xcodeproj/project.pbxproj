@@ -43,6 +43,7 @@
 		C00000000000000000000001 /* ImageProcessingDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000101 /* ImageProcessingDiagnostics.swift */; };
 		C00000000000000000000002 /* DiagnosticBundleExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000102 /* DiagnosticBundleExporter.swift */; };
 		D00000000000000000000001 /* CinematicImagingEngines.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000101 /* CinematicImagingEngines.swift */; };
+		D0000000000000000000009A /* DisplayRGBFilmCube.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0000000000000000000019A /* DisplayRGBFilmCube.swift */; };
 		E00000000000000000000001 /* PhotographyReferenceMatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = E00000000000000000000101 /* PhotographyReferenceMatcher.swift */; };
 		F00000000000000000000001 /* AutomaticPhotographyDirectorV2.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000101 /* AutomaticPhotographyDirectorV2.swift */; };
 		900000000000000000000001 /* OriginalPhotoRetentionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 900000000000000000000101 /* OriginalPhotoRetentionStore.swift */; };
@@ -98,6 +99,7 @@
 		C00000000000000000000101 /* ImageProcessingDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageProcessingDiagnostics.swift; sourceTree = "<group>"; };
 		C00000000000000000000102 /* DiagnosticBundleExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticBundleExporter.swift; sourceTree = "<group>"; };
 		D00000000000000000000101 /* CinematicImagingEngines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CinematicImagingEngines.swift; sourceTree = "<group>"; };
+		D0000000000000000000019A /* DisplayRGBFilmCube.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayRGBFilmCube.swift; sourceTree = "<group>"; };
 		E00000000000000000000101 /* PhotographyReferenceMatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotographyReferenceMatcher.swift; sourceTree = "<group>"; };
 		E00000000000000000000102 /* PhotographyReferenceIndex.v1.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = PhotographyReferenceIndex.v1.json; sourceTree = "<group>"; };
 		F00000000000000000000101 /* AutomaticPhotographyDirectorV2.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomaticPhotographyDirectorV2.swift; sourceTree = "<group>"; };
@@ -227,6 +229,7 @@
 			children = (
 				A0000000000000000000002B /* CoreImageRenderer.swift */,
 				D00000000000000000000101 /* CinematicImagingEngines.swift */,
+				D0000000000000000000019A /* DisplayRGBFilmCube.swift */,
 				A0000000000000000000002E /* AutomaticEditingRecipe.swift */,
 				A00000000000000000000035 /* LocalAdjustmentProcessor.swift */,
 				A0000000000000000000003F /* SkinTextureProtectionProcessor.swift */,
@@ -446,6 +449,7 @@
 				C00000000000000000000001 /* ImageProcessingDiagnostics.swift in Sources */,
 				C00000000000000000000002 /* DiagnosticBundleExporter.swift in Sources */,
 				D00000000000000000000001 /* CinematicImagingEngines.swift in Sources */,
+				D0000000000000000000009A /* DisplayRGBFilmCube.swift in Sources */,
 				E00000000000000000000001 /* PhotographyReferenceMatcher.swift in Sources */,
 				F00000000000000000000001 /* AutomaticPhotographyDirectorV2.swift in Sources */,
 				900000000000000000000001 /* OriginalPhotoRetentionStore.swift in Sources */,

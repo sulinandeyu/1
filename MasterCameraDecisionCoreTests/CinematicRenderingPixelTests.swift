@@ -9,6 +9,40 @@ final class CinematicRenderingPixelTests: XCTestCase {
     private let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
     private let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
 
+    func testDisplayRGBFilmCubeUsesEncodedSRGBAndRedFastestOrder() throws {
+        // A non-separable asymmetric response catches swapped axes, omitted
+        // gamma conversions and passing a display LUT into a linear CI graph.
+        let n = DisplayRGBFilmCube.side
+        var table: [SIMD3<Float>] = []
+        for b in 0..<n {
+            for g in 0..<n {
+                for r in 0..<n {
+                    let rgb = SIMD3(Float(r), Float(g), Float(b)) / Float(n-1)
+                    table.append(SIMD3(rgb.y*rgb.z, 0.25 + rgb.z/2, 1-rgb.x))
+                }
+            }
+        }
+        let cube = try DisplayRGBFilmCube(encodedSRGB: table)
+        let patches: [UInt8] = [0,0,0,255, 255,255,255,255, 17,105,221,255, 193,42,128,255]
+        let input = CIImage(bitmapData: Data(patches), bytesPerRow: patches.count,
+                            size: CGSize(width: 4, height: 1), format: .RGBA8, colorSpace: sRGB)
+        let output = try cube.apply(to: input)
+        XCTAssertEqual(output.extent, input.extent)
+        let actual = try pixels(output, width: 4)
+        for (i, pixel) in actual.enumerated() {
+            let r = Int(patches[4*i])
+            let g = Int(patches[4*i+1])
+            let b = Int(patches[4*i+2])
+            let expected = ((g*b+127)/255, Int((63.75+Double(b)/2).rounded()), 255-r, 255)
+            assertPixel(pixel, equals: expected, tolerance: 2.0 / 255.0)
+            XCTAssertEqual(pixel.3, 255)
+        }
+        print("PT-012 synthetic sRGB response", actual)
+        table[0].x = .nan
+        XCTAssertThrowsError(try DisplayRGBFilmCube(encodedSRGB: table))
+        XCTAssertThrowsError(try DisplayRGBFilmCube(encodedSRGB: []))
+    }
+
     func testExistingProductionRecipeLeavesTask2AControlsNeutral() {
         XCTAssertTrue(AutomaticEditingRecipe.naturalEnhancement.rgbCurves.isIdentity)
         XCTAssertTrue(AutomaticEditingRecipe.naturalEnhancement.tonalColorGrade.isNeutral)
