@@ -269,6 +269,41 @@ struct ODDEngine {
 
     // PT020-PROOF. Each candidate is inspected alone. Do not present a strip
     // to a model that might favour the first slot. Use the same evidence for all.
+    // Locate real reflected texture and chromatic material on A. The same native
+    // sites are used for every candidate. Never infer an object label from color.
+    private static func sites(_ tile: Tile, canvas: CGSize, excluding focus: CGRect) -> [CGRect] {
+        let w = Int(tile.rect.width), h = Int(tile.rect.height)
+        guard w > 2, h > 2 else { return [] }
+        let side = min(160, canvas.width, canvas.height)
+        var rects = [focus]
+        let data = tile.bytes
+        for highlight in [true,false] {
+            var maximum: Float = 0
+            var point: CGPoint?
+            for y in 1..<(h-1) {
+                for x in 1..<(w-1) {
+                    let i = 4*(y*w+x)
+                    let hi = max(data[i], data[i+1], data[i+2])
+                    let lo = min(data[i], data[i+1], data[i+2])
+                    let edge = abs(data[i+1]-data[i-3]) + abs(data[i+1]-data[i-4*w+1])
+                    let strength = highlight ? hi*hi*edge : (hi-lo)*(1+edge)
+                    if strength <= maximum { continue }
+                    let location = CGPoint(x: (CGFloat(x)+0.5)*canvas.width/CGFloat(w),
+                                           y: (CGFloat(y)+0.5)*canvas.height/CGFloat(h))
+                    if rects.contains(where: { $0.contains(location) }) { continue }
+                    maximum = strength
+                    point = location
+                }
+            }
+            if let center = point {
+                let x = min(max(0,center.x-side/2),canvas.width-side)
+                let y = min(max(0,center.y-side/2),canvas.height-side)
+                rects.append(CGRect(x: floor(x),y: floor(y),width: side,height: side))
+            }
+        }
+        return Array(rects.dropFirst())
+    }
+
     private struct Inspection {
         let proof: Proof, crop: Meter, cropVision: Float?
     }
@@ -315,6 +350,7 @@ struct ODDEngine {
         let x = min(max(0,(focus?.midX ?? 0.5)*size.width-side/2),size.width-side)
         let y = min(max(0,(focus?.midY ?? 0.5)*size.height-side/2),size.height-side)
         let roi = CGRect(x: floor(x), y: floor(y), width: side, height: side)
+        let extra = Self.sites(tile, canvas: size, excluding: roi)
         let styles = try Self.styles()
         var trace: [String] = []
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE
@@ -337,6 +373,19 @@ struct ODDEngine {
             }
         }
         let direct = try styles.shuffled().compactMap { try proof(Choice(style: $0, kind: "直出", controls: Self.zero)) }
+        // Measure only actual sensor-scale structure at the inspection sites.
+        // A completely flat original patch cannot support a loss diagnosis.
+        let textured = try extra.filter { rect in
+            let site = try Tile(image,rect)
+            let p = site.bytes
+            return stride(from: 4,to: p.count,by: 4).contains { i in
+                let dr = abs(p[i]-p[i-4])
+                let dg = abs(p[i+1]-p[i-3])
+                let db = abs(p[i+2]-p[i-2])
+                return dr + dg + db > Float(1)/255
+            }
+        }
+        trace.append("原生纹理选区 \(textured)")
         var remaining = Self.rank(direct.map { Inspection(proof: $0, crop: $0.meter, cropVision: nil) })
         var final: Inspection?
         while !remaining.isEmpty {
@@ -347,9 +396,22 @@ struct ODDEngine {
                 proofs.append(contentsOf: try Self.alternatives(base, focus: focus).compactMap { try proof($0) })
             }
             var native: [Inspection] = []
+            var patches: [String: Raster] = [:]
             for item in proofs.shuffled() {
                 try autoreleasepool {
+                    for rect in textured {
+                        let sample = try Self.printArea(image,rect,item.choice)
+                        let material = Meter(sample,nil)
+                        trace.append("材质 \(item.choice.name) \(rect.origin) \(material.log)")
+                        // A whole clipped patch with no remaining spatial variation
+                        // is not evidence of recoverable texture.
+                        if material.detail == 0 && material.blocked > 0 {
+                            trace.append("reject \(item.choice.name) · 材质区完全平坦且通道截断")
+                            return
+                        }
+                    }
                     let crop = try Self.printArea(image,roi,item.choice)
+                    patches[item.choice.name] = crop
                     let meter = Meter(crop,nil)
                     // A blank patch (e.g. sky) cannot be used to reject a whole image.
                     let opinion = meter.usable ? ODDVision.aesthetics(try crop.cgImage()) : nil
@@ -358,11 +420,29 @@ struct ODDEngine {
                 }
             }
             let ordered = Self.rank(native)
-            guard let first = ordered.first,
-                  first.proof.choice.name == Self.rank(Array(native.reversed())).first?.proof.choice.name else {
-                trace.append("重新匹配 · 无一致候选")
+            guard let first = ordered.first else {
+                trace.append("重新匹配 · 无有效材质印样")
                 continue
             }
+            // Repeat independent inference on both finalists in reverse order.
+            // Reversing an already-scored array would not recheck the model.
+            var rerun: [Inspection] = []
+            for item in ordered.prefix(2).reversed() {
+                let c = item.proof.choice
+                guard let pixels = patches[c.name] else { throw Self.fail("原生选区缺失") }
+                if item.proof.vision == nil {
+                    rerun.append(item)
+                    continue
+                }
+                guard let repeatPrint = try proof(c) else { continue }
+                let nativeOpinion = item.cropVision == nil ? nil : ODDVision.aesthetics(try pixels.cgImage())
+                rerun.append(Inspection(proof: repeatPrint, crop: item.crop, cropVision: nativeOpinion))
+            }
+            guard first.proof.choice.name == Self.rank(rerun).first?.proof.choice.name else {
+                trace.append("重新匹配 · 最后两张反序复审分歧")
+                continue
+            }
+            trace.append("反序复核 \(rerun.map { $0.proof.choice.name })")
             trace.append("端侧排序 " + (native.allSatisfy { $0.proof.vision != nil } ? "Vision" : "技术代理"))
             trace.append(ordered.map { $0.proof.choice.name }.joined(separator: " > "))
             final = first
