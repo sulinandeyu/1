@@ -48,6 +48,10 @@
 		F00000000000000000000001 /* AutomaticPhotographyDirectorV2.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000101 /* AutomaticPhotographyDirectorV2.swift */; };
 		900000000000000000000001 /* OriginalPhotoRetentionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 900000000000000000000101 /* OriginalPhotoRetentionStore.swift */; };
 		2A0000000000000000000001 /* CoreImageRendererHostedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000000000000000000011 /* CoreImageRendererHostedTests.swift */; };
+		D02000000000000000000001 /* ODDEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = D02000000000000000000101 /* ODDEngine.swift */; };
+		D02000000000000000000002 /* ODDVision.swift in Sources */ = {isa = PBXBuildFile; fileRef = D02000000000000000000102 /* ODDVision.swift */; };
+		D02000000000000000000003 /* ODDPrint.c in Sources */ = {isa = PBXBuildFile; fileRef = D02000000000000000000103 /* ODDPrint.c */; settings = {COMPILER_FLAGS = "-O3"; }; };
+		D02000000000000000000004 /* ODDResources in Resources */ = {isa = PBXBuildFile; fileRef = D02000000000000000000106 /* ODDResources */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -106,6 +110,12 @@
 		900000000000000000000101 /* OriginalPhotoRetentionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OriginalPhotoRetentionStore.swift; sourceTree = "<group>"; };
 		2A0000000000000000000011 /* CoreImageRendererHostedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreImageRendererHostedTests.swift; sourceTree = "<group>"; };
 		2A0000000000000000000012 /* MasterCameraAppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MasterCameraAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		D02000000000000000000101 /* ODDEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ODDEngine.swift; sourceTree = "<group>"; };
+		D02000000000000000000102 /* ODDVision.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ODDVision.swift; sourceTree = "<group>"; };
+		D02000000000000000000103 /* ODDPrint.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = ODDPrint.c; sourceTree = "<group>"; };
+		D02000000000000000000104 /* ODDPrint.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ODDPrint.h; sourceTree = "<group>"; };
+		D02000000000000000000105 /* ODDStyles.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ODDStyles.inc; sourceTree = "<group>"; };
+		D02000000000000000000106 /* ODDResources */ = {isa = PBXFileReference; lastKnownFileType = folder; path = ODDResources; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -154,6 +164,7 @@
 				A0000000000000000000004E /* Processing */,
 				A0000000000000000000004F /* Configuration */,
 				B00000000000000000000200 /* MLModels */,
+				D02000000000000000000106 /* ODDResources */,
 				E00000000000000000000200 /* ReferenceData */,
 			);
 			path = MasterCamera;
@@ -230,6 +241,11 @@
 				A0000000000000000000002B /* CoreImageRenderer.swift */,
 				D00000000000000000000101 /* CinematicImagingEngines.swift */,
 				D0000000000000000000019A /* DisplayRGBFilmCube.swift */,
+				D02000000000000000000101 /* ODDEngine.swift */,
+				D02000000000000000000102 /* ODDVision.swift */,
+				D02000000000000000000103 /* ODDPrint.c */,
+				D02000000000000000000104 /* ODDPrint.h */,
+				D02000000000000000000105 /* ODDStyles.inc */,
 				A0000000000000000000002E /* AutomaticEditingRecipe.swift */,
 				A00000000000000000000035 /* LocalAdjustmentProcessor.swift */,
 				A0000000000000000000003F /* SkinTextureProtectionProcessor.swift */,
@@ -406,6 +422,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A0000000000000000000001D /* Assets.xcassets in Resources */,
+				D02000000000000000000004 /* ODDResources in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -427,6 +444,9 @@
 				A00000000000000000000009 /* PhotoPreviewView.swift in Sources */,
 				A0000000000000000000000A /* CameraViewModel.swift in Sources */,
 				A0000000000000000000000B /* CoreImageRenderer.swift in Sources */,
+				D02000000000000000000001 /* ODDEngine.swift in Sources */,
+				D02000000000000000000002 /* ODDVision.swift in Sources */,
+				D02000000000000000000003 /* ODDPrint.c in Sources */,
 				A0000000000000000000000E /* AutomaticEditingRecipe.swift in Sources */,
 				A0000000000000000000000F /* PhotoAnalysis.swift in Sources */,
 				A00000000000000000000011 /* PhotoAnalyzer.swift in Sources */,
@@ -613,6 +633,7 @@
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = MasterCamera/ImageEngine/ODDPrint.h;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -639,6 +660,7 @@
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = MasterCamera/ImageEngine/ODDPrint.h;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};

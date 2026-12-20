@@ -143,6 +143,22 @@ struct CameraView: View {
 
             Spacer()
 
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+            Menu {
+                Picker("快门处理引擎", selection: $viewModel.useODD) {
+                    Text("ODD 实验").tag(true)
+                    Text("历史 B").tag(false)
+                }
+            } label: {
+                Label(viewModel.useODD ? "ODD 实验" : "历史 B", systemImage: "chevron.down")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11)
+                    .frame(height: 34)
+                    .background(Color.white.opacity(0.1), in: Capsule())
+            }
+            .disabled(viewModel.state == .capturing || viewModel.processingState.isProcessing)
+#else
             Label("AI 自动", systemImage: "sparkles")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(.white.opacity(0.9))
@@ -152,6 +168,7 @@ struct CameraView: View {
                 .overlay {
                     Capsule().stroke(Color.white.opacity(0.1), lineWidth: 0.5)
                 }
+#endif
 
             Button(action: viewModel.switchCamera) {
                 Image(systemName: "arrow.triangle.2.circlepath.camera")

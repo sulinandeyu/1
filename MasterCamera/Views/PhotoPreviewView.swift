@@ -14,6 +14,11 @@ struct PhotoPreviewView: View {
     @State private var isExportingDiagnostics = false
     @State private var diagnosticArchive: DiagnosticArchiveShareItem?
     @State private var diagnosticExportError: String?
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+    @State private var historicalJPEG: Data?
+    @State private var renderingHistory = false
+    @State private var historyFailure: String?
+#endif
 
     var body: some View {
         ZStack {
@@ -77,6 +82,9 @@ struct PhotoPreviewView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("重拍")
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+                        .disabled(renderingHistory)
+#endif
 
                         Spacer()
 
@@ -142,7 +150,15 @@ struct PhotoPreviewView: View {
                 saveStatusPill
 
                 if showsDebugSummary {
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+                    if let evidence = photo.oddEvidence {
+                        oddSummary(evidence)
+                    } else {
+                        debugSummary
+                    }
+#else
                     debugSummary
+#endif
                 }
             }
             .padding(.horizontal, 16)
@@ -164,6 +180,9 @@ struct PhotoPreviewView: View {
             if !photo.hasCompletedProcessing {
                 selectedVersion = .original
             }
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+            if photo.hasCompletedProcessing, photo.oddEvidence != nil { selectedVersion = .odd }
+#endif
         }
     }
 
@@ -171,6 +190,13 @@ struct PhotoPreviewView: View {
         HStack(spacing: 5) {
             ForEach(availableVersions) { version in
                 Button {
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+                    if version == .historical, historicalJPEG == nil {
+                        renderHistory()
+                        return
+                    }
+                    historyFailure = nil
+#endif
                     withAnimation(.easeOut(duration: 0.18)) {
                         selectedVersion = version
                         selectedStageID = nil
@@ -230,10 +256,20 @@ struct PhotoPreviewView: View {
             return photo.editedImage
         case .difference:
             return photo.differenceImage
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+        case .odd:
+            return photo.editedImage
+        case .historical:
+            return historicalJPEG.flatMap { UIImage(data: $0) }
+#endif
         }
     }
 
     private var compareHint: String {
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+        if renderingHistory { return "正在从同一张原图生成历史 B…" }
+        if let historyFailure { return "历史 B 对照失败，ODD 成片仍可保存。\(historyFailure)" }
+#endif
         if let selectedStageID {
             return "正在查看：\(selectedStageID)；这不是顶部 B 正式成片，长按可查看 A 原图"
         }
@@ -250,13 +286,75 @@ struct PhotoPreviewView: View {
             return "已保留未经处理的原图"
         case .difference:
             return "A 原图与 B 正式成片的差异已放大 5 倍；不代表 D 或 M"
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+        case .odd:
+            return "长按查看原图，点历史 B 生成同图对照"
+        case .historical:
+            return "历史 B 仅供比较，右上角保存原图与 ODD 成片"
+#endif
         }
     }
 
     private var availableVersions: [PhotoVersion] {
         guard photo.hasCompletedProcessing else { return [.original] }
-        return PhotoVersion.allCases
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+        if photo.oddEvidence != nil { return [.original, .odd, .historical] }
+#endif
+        return [.original, .edited, .difference]
     }
+
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+    // The comparison is lazy and view-local. It cannot replace the edited
+    // bytes held by CameraViewModel or create a second Photos transaction.
+    private func renderHistory() {
+        guard !renderingHistory, photo.oddEvidence != nil else { return }
+        renderingHistory = true
+        historyFailure = nil
+        let input = CapturedPhoto(
+            id: photo.id, originalImageData: photo.originalImageData,
+            capturedAt: photo.capturedAt, skinMask: photo.skinMask
+        )
+        Task { @MainActor in
+            defer { renderingHistory = false }
+            do {
+                historicalJPEG = try await Task.detached(priority: .userInitiated) {
+                    let history = try PhotoProcessingPipeline.processShutter(input, useODD: false)
+                    guard history.hasCompletedProcessing else {
+                        throw PhotoProcessingError.qualityValidationFailed("历史 B 不可用")
+                    }
+                    return history.editedImageData
+                }.value
+                selectedVersion = .historical
+            } catch {
+                historyFailure = error.localizedDescription
+            }
+        }
+    }
+
+    private func oddSummary(_ evidence: CapturedPhoto.ODDEvidence) -> some View {
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+        let commit = Bundle.main.object(forInfoDictionaryKey: "XGitCommitSHA") as? String ?? "unknown"
+        let details = [
+            photo.id.uuidString, "build \(build) · \(commit)",
+            evidence.name, evidence.diagnostics, evidence.trace
+        ].joined(separator: "\n")
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("ODD 实验 · \(evidence.name)").bold()
+                ShareLink("分享本次处理记录（不含照片）", item: details)
+                Text(evidence.diagnostics)
+                if let historyFailure { Text(historyFailure) }
+                Text(evidence.trace).textSelection(.enabled)
+            }
+            .font(.caption)
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+        }
+        .frame(maxHeight: 280)
+        .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 18))
+    }
+#endif
 
     private var currentDisplayTitle: String {
         if let selectedStageID {
@@ -543,10 +641,14 @@ private extension SaveState {
     }
 }
 
-private enum PhotoVersion: String, CaseIterable, Identifiable {
+private enum PhotoVersion: String, Identifiable {
     case original
     case edited
     case difference
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+    case odd
+    case historical
+#endif
 
     var id: String {
         rawValue
@@ -560,6 +662,12 @@ private enum PhotoVersion: String, CaseIterable, Identifiable {
             return isDiagnosticImport ? "B 正式成片" : "AI 成片"
         case .difference:
             return isDiagnosticImport ? "A↔B 差异" : "差异"
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+        case .odd:
+            return "ODD 成片"
+        case .historical:
+            return "历史 B"
+#endif
         }
     }
 
@@ -571,6 +679,12 @@ private enum PhotoVersion: String, CaseIterable, Identifiable {
             return "wand.and.stars"
         case .difference:
             return "circle.lefthalf.filled"
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+        case .odd:
+            return "camera.filters"
+        case .historical:
+            return "clock.arrow.circlepath"
+#endif
         }
     }
 }

@@ -22,6 +22,31 @@ struct CapturedPhoto: Identifiable, Equatable, Sendable {
     /// saved automatically, but can be exported locally by an authorised build.
     let rejectedFormalBEvidence: RejectedFormalBEvidence?
 
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+    struct ODDEvidence: Equatable, Sendable {
+        let name: String
+        let trace: String
+        let diagnostics: String
+    }
+
+    private(set) var oddEvidence: ODDEvidence?
+
+    // ODD has its own render receipt. Never fabricate a historical B decision
+    // or a passed B quality check to make the result eligible for saving.
+    func completingODD(jpeg: Data, evidence: ODDEvidence) -> CapturedPhoto {
+        var result = CapturedPhoto(
+            id: id,
+            originalImageData: originalImageData,
+            editedImageData: jpeg,
+            capturedAt: capturedAt,
+            skinMask: skinMask,
+            originalRetentionReceipt: originalRetentionReceipt
+        )
+        result.oddEvidence = evidence
+        return result
+    }
+#endif
+
     init(
         id: UUID = UUID(),
         originalImageData: Data,
@@ -71,6 +96,11 @@ struct CapturedPhoto: Identifiable, Equatable, Sendable {
     }
 
     var hasCompletedProcessing: Bool {
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+        if oddEvidence != nil {
+            return !isDiagnosticImport && !editedImageData.isEmpty && editedImageData != originalImageData
+        }
+#endif
         guard let qualityCheck else { return false }
         return !editedImageData.isEmpty
             && analysis != nil
@@ -86,7 +116,7 @@ struct CapturedPhoto: Identifiable, Equatable, Sendable {
     func replacingOriginalRetentionReceipt(
         _ receipt: OriginalRetentionReceipt?
     ) -> CapturedPhoto {
-        CapturedPhoto(
+        var result = CapturedPhoto(
             id: id,
             originalImageData: originalImageData,
             editedImageData: editedImageData,
@@ -104,6 +134,10 @@ struct CapturedPhoto: Identifiable, Equatable, Sendable {
             originalRetentionReceipt: receipt,
             rejectedFormalBEvidence: rejectedFormalBEvidence
         )
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+        result.oddEvidence = oddEvidence
+#endif
+        return result
     }
 
     func replacingRejectedFormalBEvidence(

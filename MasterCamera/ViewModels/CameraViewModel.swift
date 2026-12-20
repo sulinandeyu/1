@@ -17,6 +17,9 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var diagnosticBatchProgress: DiagnosticBatchProgress?
     @Published var diagnosticBatchArchive: DiagnosticBatchArchive?
     @Published private(set) var recoverableOriginalCount = 0
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+    @Published var useODD = true
+#endif
 
     let cameraManager = CameraManager()
     private let originalRetentionStore: OriginalPhotoRetentionStore
@@ -461,6 +464,9 @@ final class CameraViewModel: ObservableObject {
         errorMessage = nil
         saveState = .idle
         processingState = .analyzing
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+        let renderWithODD = useODD && !photo.isDiagnosticImport
+#endif
 
         Task { [weak self] in
             guard let self else { return }
@@ -515,7 +521,11 @@ final class CameraViewModel: ObservableObject {
 
             do {
                 let processedPhoto = try await Task.detached(priority: .userInitiated) {
-                    try PhotoProcessingPipeline().process(preparedPhoto)
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+                    return try PhotoProcessingPipeline.processShutter(preparedPhoto, useODD: renderWithODD)
+#else
+                    return try PhotoProcessingPipeline().process(preparedPhoto)
+#endif
                 }
                 .value
 

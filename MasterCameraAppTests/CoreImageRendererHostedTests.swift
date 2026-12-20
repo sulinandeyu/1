@@ -1419,3 +1419,91 @@ final class CoreImageRendererHostedTests: XCTestCase {
 
     private enum TestError: Error { case encoding, decoding }
 }
+
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+extension CoreImageRendererHostedTests {
+    // Golden coordinates sampled from PT-019 Python on the procedural chart below,
+    // packed RGB8 in y,x order. This test does not derive expected values from C.
+    func testODDAllTemplatesAgainstWindowsPrints() throws {
+        let expected: [String: String] = [
+            "silver": "AgICAwAWAABMAADNSAAZcwB95FD/AAIRAABGAACyLAMbMgBVfxfj9AAtAAA9AACoBgQDFwA6Ogm/jQAU+ACFAByrABcAABU0ACG0PRcAmiJm7Gb/ADoAAD46AEy1IkACVEpFnGfD6HZBJ4VTR46/M4QqS4dXgJXArpdO5qR8fMvEeMxne8x9isvDnMtyvMqI4s7HofKNovKWo/HEqfGRtfCbxu/F6O6Z",
+            "honey": "BAQECQMcEQJaJwDJUAARfgBdwwDhAwcUBAxPABC4MAARTQBTgADMxAAFARVBACGmFQ8NKg5KUA+2gQAAwwBNADKUACAAFyM5NjWkYCoEgRlCxRi6ADcAADU1KEuMRkYATDw2h0eo7mUZAFwvE1uAKWcAMWUwW2WEuYMN9pZTF4uNLZoAJpcoRpSPoqwAw60lqnFgH8YAAMQEJsJ+ZtAAgtEJk8uC/9YA",
+            "pine": "AwQECAEoAAByAADqdRA6kgCBvADyAAkgAApnAArbSxYzUwBteQDh6Bs0ABlaACDLFRcYKhVgQRHRpSUt5yR7ADS6ACwZBS5UBDPAcTogojtvyAnOAEkeAEtQAE+tGkYTUkpLf0m25k4VAHFNAG2kAGkcJG9OU3OjmHwD5H1NAKalAJksAJ9THKejKZQAcp1B1aykDN1DG+RnL++uENgaTd9RouqywusA",
+            "arc": "AAACBwBKEw+qMRv/eANVnw2u2Bf/ABxAADScD03/TRRHbh+jmiP/5BVOAESSAFz6KjQ9QDiYZjz/tDZE3TChAG7sAUo8JVyLTm30h1o6pVCT2lb7AGo+AGx7MorlXmo6d3mFo3vt5n8xCZJ/MKTZPJI1WpmEhazgo4gz6ad+RsPQQLs1T8SKcMfSr69BwLyE6M3aXOAvT+6MX+zRmNgzn+d5tPDR17kS",
+            "slate": "AwQHEAA8EwCLSBr+eQA9tRic+Db/AAAiABJrACrdTxAzfRmMvTD/8zNEACRjADjILC0tUDGBhUDxxEI59UqSAFHECU8rH0RkN1fMnmExvWCH/Gv0C38vKG9oLHbCZIIwkYWAx4zp/pg5PKdzQqDAT7IzcLN9iKPFzLU2/rx+W8y7SeI1WuJ2fM6+nuE0yuB0+dzOQv8pSP9maPu2c/8nlf9jvf+66/0U",
+            "apricot": "ERETHg9ESiGqeTTqtyRD4ju1/0r8ER88LiicVTblgB89sjKp2kXw/0I3N1CTUFvjUz84fEaXq1Hr61Az/1GYWoLjP2Q3X3COg3TlvGku6G2M/3jwVo42R5SDdKPiko0yvpmG4pzl/5UsWcBzYMLeg7s/nsCCv8jb37A0+b10Yd3NfdRCith5l93N09U62ctt8NrLiOFAjOR0hOq/vOE70+Nr3ufF48gt",
+            "haze": "BAQEFgA3MwyIYir2exhGqjCYzUbxAhIxGxl/RyzqURo4fSqMpz/q4j9LEjN+Nz3hMzE0VziDgUXhxEdH0k+JMlnaI1I3O1V+YFvZlGJBqV6C12jbJns7LXt9Sn7WYXw8hX9+soXZ/o4/NKd8RajTT6dBaKd8jqnSvKpC/LN9Sc7HT89DWM51b83FkM1Btctx4Mi/T/A9UfBoW++0ce89jO5msOyx3es5",
+            "linen": "BQYGGwdAOxaMdzjrhCdQv0en8V78BBw8ISSGWDrgXChFkECYyVry7VpgGkOGS1PeQUJCblGRpGTpxmJX8G+jT3fhN2xIWnOSiX3ko3pTzIKc84vqRJpRU5uUdp/iiZ1UrKCX0aTk9qNbWcGUacHedsFXj8KUrsHd0sBa77+TX97Wat9Zd96OjtzUr9xZy9qL59jQYvZYaPWGdfTKkPRXqfOEw/DG5e9W",
+            "saffron": "AAAAGAA4LgCJcRn/ggA0wxid/z7/AAkrBRF7QyH0VAUqihSO0DT//zI6ACZtFzbhMSgnWy6AmkL5xkE4/0qODFLUFE0qP1J4eWbqklEvyWGF/2v1GYE0L319XoTbdn84noaC0o3t/341NK2BTaPQYrM5fLaAq7bdxJ8+/6t6S9XUUOU3Y+J6h9vVudY+1td8/djNRv8xT/9vZv/Jkf80rf9sxv+/+Os5",
+            "chrome": "AwMDBwA8CQi3URr/kwA82SC6/yv/AAApABqaACv1VwcylBSr2in//ygrACiMADrqKSYpVSWblS7/2CUg/zCdAFfpDU8eCkp/Llnul1Id2FSQ/1b/HIkeLn53AIPlX4gemYiD2If5/4gdP7dvPbHYM74dWb1zi7Ha1Lsa/7lrVtzJMusVN+peZtzKk+gRzeVW997QJ/8AK/9NTvfCYP8AlfxGyPfD7/UA",
+            "ember": "AwQEDwkeIxZXUDe8XwAYfQBjrCXCBw4YGB5QOjyuPAYZUBFWgzK04gQFDiVEMUihIBoXNiVOZkKqtTUfyxFTJE6REiUbJjRFV1ejnksWkDBOvEy0CjYhFzg6RmWRN0QXZVJKlW6p/3gWF1FENWh+H1onTmpYg42hrXMM/6FGMXV3NIFCTIliapGQZZIqpahS4behSa1YVq9xabKbUrNEdsFrstW318cc",
+            "noir": "BAQEBQUFUVFR0dHRHBwcfX194uLiBQUFQ0NDx8fHDQ0NXV1d09PTY2NjPz8/v7+/CwsLSkpKxsbGOzs7kpKSvLy8FhYWSkpKvr6+Ly8vd3d31dXVMjIyXl5evr6+Pz8/dXV1zMzMioqKhISEx8fHa2trjY2Nzc3NkJCQt7e32NjYpKSktLS02trasbGxxcXF6Ojo0tLS2NjY6+vr1NTU3d3d8fHx5eXl",
+        ]
+        let styles = try ODDEngine.styles()
+        XCTAssertEqual(Set(styles.map(\.key)), Set(expected.keys))
+        let w = 112, h = 80
+        var input: [Float] = []
+        for y in 0..<h {
+            for x in 0..<w {
+                input.append(Float(x*255/(w-1))/255)
+                input.append(Float(y*255/(h-1))/255)
+                input.append(Float((x*5+y*7)%256)/255)
+                input.append(1)
+            }
+        }
+        for style in styles {
+            func render(_ p: [Float]) throws -> [UInt8] {
+                try style.apply(input, width: w, height: h, x: 0, y: 0,
+                                canvas: CGSize(width: w,height: h), parameters: p)
+            }
+            var params = [Float](repeating: 0, count: 13)
+            let actual = try render(params)
+            var samples: [UInt8] = []
+            for y in stride(from: 0, to: h, by: 11) {
+                for x in stride(from: 0, to: w, by: 17) {
+                    let i = (y*w+x)*4
+                    samples.append(contentsOf: actual[i..<(i+3)])
+                }
+            }
+            let data = try XCTUnwrap(Data(base64Encoded: expected[style.key] ?? ""))
+            XCTAssertEqual(samples.count, data.count)
+            let difference = zip(samples, data).map { abs(Int($0.0)-Int($0.1)) }
+            XCTAssertLessThanOrEqual(difference.max() ?? 256, 1, style.key)
+            params[0] = -0.24
+            XCTAssertNotEqual(try render(params), actual)
+            params[0] = .nan
+            XCTAssertThrowsError(try render(params))
+        }
+    }
+
+    func testODDShutterPreservesAAndSeparatesHistory() throws {
+        let a = try productionJPEG(width: 752, height: 504, variant: .balanced)
+        let capture = CapturedPhoto(originalImageData: a, capturedAt: Date())
+        let result = try PhotoProcessingPipeline.processShutter(capture, useODD: true)
+        XCTAssertEqual(result.id, capture.id)
+        XCTAssertEqual(result.capturedAt, capture.capturedAt)
+        XCTAssertEqual(result.originalImageData, a)
+        XCTAssertTrue(result.hasCompletedProcessing)
+        XCTAssertNil(result.decision)
+        XCTAssertNil(result.qualityCheck)
+        let trace = try XCTUnwrap(result.oddEvidence?.trace)
+        XCTAssertTrue(trace.contains("直出"))
+        XCTAssertTrue(trace.contains("1:1"))
+        XCTAssertTrue(trace.contains("分区"))
+        XCTAssertTrue(trace.contains("成片 SHA256"))
+        let props = try imageProperties(result.editedImageData)
+        XCTAssertEqual(props[kCGImagePropertyPixelWidth] as? Int, 752)
+        XCTAssertEqual(props[kCGImagePropertyPixelHeight] as? Int, 504)
+        XCTAssertEqual(props[kCGImagePropertyOrientation] as? Int, 1)
+        XCTAssertTrue((props[kCGImagePropertyProfileName] as? String ?? "").lowercased().contains("srgb"))
+        let b = try PhotoProcessingPipeline.processShutter(capture, useODD: false)
+        XCTAssertNil(b.oddEvidence)
+        XCTAssertTrue(b.hasCompletedProcessing)
+        XCTAssertNotNil(b.decision)
+        XCTAssertNotEqual(result.editedImageData, b.editedImageData)
+        XCTAssertThrowsError(try PhotoProcessingPipeline.processShutter(
+            CapturedPhoto(originalImageData: Data([0,1,2]), capturedAt: Date()), useODD: true
+        ))
+    }
+}
+#endif

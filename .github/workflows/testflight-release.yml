@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       build_number:
-        description: Optional numeric build number override
+        description: Positive build number, or 0 with verify_only to list the highest existing integer
         required: false
         type: string
       verify_only:
@@ -63,8 +63,8 @@ jobs:
             exit 1
           fi
 
-          if ! [[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
-            echo "Build number must contain digits only: $BUILD_NUMBER"
+          if ! [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Release requires a positive integer build number"
             exit 1
           fi
 
@@ -151,6 +151,36 @@ jobs:
             SWIFT_ACTIVE_COMPILATION_CONDITIONS="XIAOSU_INTERNAL_CAPTURE_EVIDENCE" \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
 
+      - name: Verify internal ODD archive and bundled resources
+        run: |
+          python3 <<'PY'
+          import hashlib, json, os, plistlib
+          from pathlib import Path
+
+          app = Path(os.environ["RUNNER_TEMP"]) / "MasterCamera.xcarchive/Products/Applications/MasterCamera.app"
+          info = plistlib.loads((app / "Info.plist").read_bytes())
+          for key, variable in [("CFBundleIdentifier", "BUNDLE_ID"), ("CFBundleVersion", "BUILD_NUMBER"),
+                                ("XGitCommitSHA", "GITHUB_SHA")]:
+              if info[key] != os.environ[variable]:
+                  raise RuntimeError(f"Unexpected archive {key}")
+          if b"PT020_INTERNAL_ODD" not in (app / info["CFBundleExecutable"]).read_bytes():
+              raise RuntimeError("Missing XIAOSU_INTERNAL_CAPTURE_EVIDENCE marker")
+
+          resources = app / "ODDResources"
+          credits = (resources / "credits.txt").read_text(encoding="utf-8")
+          if "GlassMeter" not in credits or "creativecommons.org/licenses/by/4.0" not in credits:
+              raise RuntimeError("Missing ODD LUT attribution or license")
+          catalog = json.loads((resources / "catalog.json").read_text(encoding="utf-8"))
+          films = {row["film"] + ".bin": row["sha256"] for row in catalog if row["film"]}
+          if len(films) != 4 or films.keys() != {p.name for p in resources.glob("*.bin")}:
+              raise RuntimeError("Unexpected ODD LUT inventory")
+          for name, digest in films.items():
+              data = (resources / name).read_bytes()
+              if len(data) != 33**3 * 3 * 4 or hashlib.sha256(data).hexdigest() != digest:
+                  raise RuntimeError(f"Corrupt LUT {name}")
+          print(f"PT020_INTERNAL_ODD verified {len(catalog)} templates and {len(films)} LUTs")
+          PY
+
       - name: Create export options
         run: |
           set -euo pipefail
@@ -162,6 +192,10 @@ jobs:
           <dict>
             <key>method</key>
             <string>app-store-connect</string>
+            <key>testFlightInternalTestingOnly</key>
+            <true/>
+            <key>manageAppVersionAndBuildNumber</key>
+            <false/>
             <key>signingStyle</key>
             <string>manual</string>
             <key>teamID</key>
@@ -317,6 +351,23 @@ jobs:
           if len(apps) != 1:
               raise RuntimeError(f"Expected one App Store Connect app for {BUNDLE_ID}, found {len(apps)}")
           app_id = apps[0]["id"]
+
+          if BUILD_NUMBER == "0":
+              page = query("builds", {"filter[app]": app_id, "limit": "200"})
+              highest = 0
+              while True:
+                  for item in page["data"]:
+                      version = item["attributes"]["version"]
+                      if version.isdecimal():
+                          highest = max(highest, int(version))
+                  link = page.get("links", {}).get("next")
+                  if not link:
+                      break
+                  if not link.startswith(BASE + "/v1/builds?"):
+                      raise RuntimeError("Unexpected builds pagination link")
+                  page = api(link[len(BASE):])
+              print(f"ASC_MAX_INTEGER_BUILD={highest}")
+              raise SystemExit(0)
 
           build = None
           for attempt in range(40):

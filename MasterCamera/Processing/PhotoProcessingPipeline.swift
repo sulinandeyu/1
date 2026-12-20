@@ -1,5 +1,8 @@
 import Foundation
 import Darwin
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+import ImageIO
+#endif
 
 final class PhotoProcessingPipeline {
     private let analyzer: PhotoAnalyzer
@@ -33,6 +36,47 @@ final class PhotoProcessingPipeline {
         self.configuration = configuration
         self.referenceMatcher = referenceMatcher
     }
+
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+    /// Called after staging A. Diagnostic imports and the B control keep the
+    /// existing pipeline. An ODD error must reach the original-only rescue UI.
+    static func processShutter(_ photo: CapturedPhoto, useODD: Bool) throws -> CapturedPhoto {
+        guard useODD, !photo.isDiagnosticImport else {
+            return try PhotoProcessingPipeline().process(photo)
+        }
+        let start = ProcessInfo.processInfo.systemUptime
+        let thermalStart = ProcessInfo.processInfo.thermalState.rawValue
+        let startingMemory = memoryFootprint()
+        let result = try ODDEngine().render(original: photo.originalImageData)
+        guard result.jpeg != photo.originalImageData,
+              let size = orientedSize(photo.originalImageData),
+              orientedSize(result.jpeg, requireJPEG: true) == size else {
+            throw PhotoProcessingError.qualityValidationFailed("ODD 未生成有效的全分辨率 JPEG")
+        }
+        let duration = milliseconds(ProcessInfo.processInfo.systemUptime - start)
+        let memory = memorySummary(start: startingMemory, end: memoryFootprint())
+        let thermalEnd = ProcessInfo.processInfo.thermalState.rawValue
+        let diagnostics = "\(Int(size.width)) × \(Int(size.height)) · ODD \(duration) ms · \(memory)"
+            + " · 系统热状态 \(thermalStart) → \(thermalEnd)"
+        return photo.completingODD(
+            jpeg: result.jpeg,
+            evidence: .init(name: result.name, trace: result.trace, diagnostics: diagnostics)
+        )
+    }
+
+    private static func orientedSize(_ data: Data, requireJPEG: Bool = false) -> CGSize? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetStatus(source) == .statusComplete,
+              !requireJPEG || CGImageSourceGetType(source).map({ $0 as String }) == "public.jpeg",
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0 else { return nil }
+        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+        return (5...8).contains(orientation)
+            ? CGSize(width: height, height: width)
+            : CGSize(width: width, height: height)
+    }
+#endif
 
     func process(_ photo: CapturedPhoto) throws -> CapturedPhoto {
         let totalStart = ProcessInfo.processInfo.systemUptime

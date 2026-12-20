@@ -1,0 +1,9 @@
+小苏相机 PT-020 · 自研图层与曲线，非官方 ODD 模板。
+Film simulations from GlassMeter by Glass Works (glass-works.ai)
+https://github.com/TrondW/glassmeter-film-looks/tree/6a65ee016120d6fc3e17219c8a7d7a1d187abd90
+Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+Modified format: four 33^3 sRGB .cube files repacked to little-endian float32 RGB.
+The app interpolates and combines these simulations with its own layers.
+Kodak Gold 200, Kodak Portra 400, Fuji Provia 100F and Ilford HP5 400 v2.
+The names identify simulations. No endorsement or affiliation is implied.
