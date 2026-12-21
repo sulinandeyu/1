@@ -81,7 +81,7 @@
   "blockedPairs",
   "clippedPairs",
   "colorPlateau",
-  "flat",
+  "gradientCollapse",
   "entropy",
   "focusWeight",
   "keyDetailL",
@@ -475,6 +475,7 @@
   "1": "no_spatial_signal",
   "2": "edge_collapse",
   "4": "colour_plateau",
-  "8": "invalid"
+  "8": "invalid",
+  "16": "gradient_collapse"
  }
 }

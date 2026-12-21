@@ -15,7 +15,7 @@ int odd_measure(const float *src,const uint8_t *out,int w,int h,const float *box
     if(!src || !v || !box || w<1 || h<1 || (int64_t)w*h>4194304)return 0;
     int n=w*h;
     memset(v,0,96*sizeof(float));
-    double f[96]={0},hist[401]={0},lit=0,shade=0,lightMass=0,edges=0;
+    double f[96]={0},hist[401]={0},lit=0,shade=0,lightMass=0,edges=0,gradients=0;
     float p[12]={0};memcpy(p+8,box,4*sizeof(float));
     for(int i=0;i<n;i++){
         V x=getPixel(src,out,i),q=toLab(x);
@@ -30,6 +30,24 @@ int odd_measure(const float *src,const uint8_t *out,int w,int h,const float *box
             V z=getPixel(src,out,j),a=readCube(src+4*i),b=readCube(src+4*j);
             float strength=span(x,z),d=span(a,b);
             edge+=strength*.5f;
+            // A smooth ramp can span many levels even when no single
+            // adjacent pair clears the quantisation noise floor. Count
+            // only resolved spans that became a continuous rail, never
+            // a silhouette interrupted by real interior structure.
+            int offset=axis?py:px, stride=axis?w:1;
+            if(offset>=8){
+                double weight=span(a,readCube(src+4*(i-8*stride)));
+                if(weight>2.f/255){
+                    gradients+=weight;
+                    int black=hi<=1.f/255,white=lo>=254.f/255;
+                    for(int k=1;k<=8 && (black||white);k++){
+                        V z0=getPixel(src,out,i-stride*k);
+                        black=black && max3(z0)<=1.f/255;
+                        white=white && min3(z0)>=254.f/255;
+                    }
+                    if(black||white)f[26]+=weight;
+                }
+            }
             if(d>2.f/255){
                 edges+=d;
                 if(strength<1.f/255){
@@ -49,7 +67,7 @@ int odd_measure(const float *src,const uint8_t *out,int w,int h,const float *box
         f[15]+=low*q.y;f[16]+=low*q.z;shade+=low;
         f[17]+=u*((px+.5f)/w-.5f);f[18]+=u*((py+.5f)/h-.5f);
         f[19]+=warm*edge;f[20]+=low*edge;f[21]+=m*edge;
-        f[22]+=warm*texture;f[26]+=edge==0;
+        f[22]+=warm*texture;
         f[28]+=m; f[29]+=texture*l;lightMass+=texture;
         f[30]+=hi>=1;
         float sat=hi-lo;
@@ -83,6 +101,7 @@ int odd_measure(const float *src,const uint8_t *out,int w,int h,const float *box
     v[19]=f[19]/fmax(1.e-12,lit);v[20]=f[20]/fmax(1.e-12,shade);
     v[21]=f[21]/fmax(1.e-12,f[28]);
     for(int j=23;j<=25;j++)v[j]=f[j]/fmax(1.e-12,edges);
+    v[26]=f[26]/fmax(1.e-12,gradients);
     v[29]=lightMass>0?f[29]/lightMass:v[5];
     for(int j=32;j<96;j+=8){
         v[j]=f[j]/n;
@@ -242,5 +261,6 @@ void odd_assess(const float *a,const float *v,const float *g,float *loss){
     if(v[23]+v[24]>.5f)loss[7]+=2;
     if(v[25]>.5f && loss[4]>.5f)loss[7]+=4;
     if(!isfinite(v[5])||!isfinite(a[5]))loss[7]+=8;
+    if(v[26]>.5f)loss[7]+=16;
     loss[8]=loss[0]+loss[1]+loss[2]+loss[3]+loss[4]+loss[5]+loss[6];
 }

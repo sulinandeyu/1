@@ -229,20 +229,28 @@ struct ODDEngine {
             .cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
     }
     private static func measure(_ tile: Tile, _ bytes: [UInt8]?, _ box: [Float]) throws -> [Float] {
+        try measureRGBA(tile.bytes, bytes, Int(tile.rect.width), Int(tile.rect.height), box)
+    }
+    static func measureRGBA(_ input: [Float], _ bytes: [UInt8]?, _ width: Int, _ height: Int,
+                            _ box: [Float]) throws -> [Float] {
+        guard width > 0, height > 0, width <= 4194304/height, input.count == width*height*4 else {
+            throw fail("样片尺寸无效")
+        }
         var values = [Float](repeating: 0, count: 96)
-        let w = Int32(tile.rect.width), h = Int32(tile.rect.height)
+        let w = Int32(width), h = Int32(height)
         guard box.count == 4 else { throw fail("选区无效") }
         let ok: Int32
         if let bytes {
-            guard bytes.count == tile.bytes.count else { throw fail("样片大小不一致") }
-            ok = odd_measure(tile.bytes, bytes, w, h, box, &values)
+            guard bytes.count == input.count else { throw fail("样片大小不一致") }
+            ok = odd_measure(input, bytes, w, h, box, &values)
         } else {
-            ok = odd_measure(tile.bytes, nil, w, h, box, &values)
+            ok = odd_measure(input, nil, w, h, box, &values)
         }
         guard ok == 1 && values.allSatisfy({ $0.isFinite }) else { throw fail("像素测量失败") }
         return values
     }
-    private static func assess(_ a: [Float], _ v: [Float], _ g: [Float]) -> [Float] {
+    static func assess(_ a: [Float], _ v: [Float], _ g: [Float]) -> [Float] {
+        precondition(a.count == 96 && v.count == 96 && g.count == 12)
         var loss = [Float](repeating: 0, count: 9)
         odd_assess(a, v, g, &loss)
         return loss
@@ -469,7 +477,7 @@ struct ODDEngine {
                     native.append(v)
                     if originals[j][8] > 0 {
                         damage += v[23]+v[24]+v[25]
-                        if v[23]+v[24] > 0.5 || (v[8] == 0 && v[30] > 0) { destroyed = true }
+                        if v[23]+v[24] > 0.5 || v[26] > 0.5 || (v[8] == 0 && v[30] > 0) { destroyed = true }
                     }
                 }
                 report["nativeMeasurements"] = native

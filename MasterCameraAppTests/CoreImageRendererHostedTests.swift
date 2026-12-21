@@ -1550,6 +1550,37 @@ extension CoreImageRendererHostedTests {
         return files
     }
 
+    func testPT021GradientClippingAndIntentionalLowKeyAreDifferent() throws {
+        let width = 192, height = 16
+        var source = [Float]()
+        var dark = [UInt8](), white = [UInt8](), black = [UInt8]()
+        for _ in 0..<height {
+            for x in 0..<width {
+                let v = Float(x)/Float(width-1)
+                let code = UInt8((v*255).rounded())
+                let dim = UInt8((v*v*v*100).rounded())
+                source.append(contentsOf: [v,v,v,1])
+                dark.append(contentsOf: [dim,dim,dim,255])
+                let hi: UInt8 = x < 150 ? 255 : code
+                let lo: UInt8 = x < 150 ? 0 : code
+                white.append(contentsOf: [hi,hi,hi,255])
+                black.append(contentsOf: [lo,lo,lo,255])
+            }
+        }
+        let box = [Float](repeating: 0,count: 4)
+        let a = try ODDEngine.measureRGBA(source, nil, width, height, box)
+        let goal = [Float](repeating: 0, count: 12)
+        let good = try ODDEngine.measureRGBA(source, dark, width, height, box)
+        XCTAssertLessThan(good[2], a[2])
+        XCTAssertEqual(ODDEngine.assess(a,good,goal)[7],0)
+        for destroyed in [white,black] {
+            let v = try ODDEngine.measureRGBA(source, destroyed, width, height, box)
+            XCTAssertEqual(v[23]+v[24],0)
+            XCTAssertGreaterThan(v[26],0.7)
+            XCTAssertEqual(Int(ODDEngine.assess(a,v,goal)[7]) & 16,16)
+        }
+    }
+
     func testPT021SequentialShuttersInspectFullJPEGAndControls() throws {
         var identities = Set<String>()
         for variant in [ProductionFixtureVariant.balanced, .warmAccent, .roadVehicle] {
