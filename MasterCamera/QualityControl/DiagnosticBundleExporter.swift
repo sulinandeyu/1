@@ -1546,6 +1546,32 @@ final class DiagnosticBatchBundleExporter {
     }()
 }
 
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+extension DiagnosticBundleExporter {
+    func oddEnvironment() -> [String: Any] {
+        var device = deviceIdentityObject()
+        device.removeValue(forKey: "name")
+        return ["app": appIdentityObject(), "device": device]
+    }
+
+    static func oddImageIdentity(_ data: Data) -> [String: Any] {
+        var result = encodedImageIdentity(data)
+        if let size = encodedPixelSize(data) {
+            result["width"] = size.width
+            result["height"] = size.height
+        }
+        return result
+    }
+
+    static func writeODDZip(_ files: [String: Data], to destination: URL) throws {
+        let entries = files.sorted { $0.key < $1.key }.map {
+            DiagnosticExportEntry(path: $0.key, data: $0.value, role: "ODD")
+        }
+        try NativeZipArchiveWriter.write(entries: entries, to: destination)
+    }
+}
+#endif
+
 private struct DiagnosticExportEntry {
     let path: String
     let data: Data

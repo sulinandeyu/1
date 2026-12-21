@@ -10,6 +10,12 @@ struct ODDResult {
     let jpeg: Data
     let name: String
     let trace: String
+    let record: Data
+}
+
+struct ODDRejection: LocalizedError {
+    let record: Data
+    var errorDescription: String? { "ODD 所有印样未通过复核，已保留原图" }
 }
 
 // PT020-PRINT. Capture bytes stay on the device. The same kernel is used for
@@ -166,111 +172,6 @@ struct ODDEngine {
         return Raster(w: w, h: h, data: data)
     }
 
-    // Measurements describe this print only. No comparison with A or skin class.
-    private struct Meter {
-        let toe: Float, mid: Float, hi: Float, shoulder: Float
-        let a: Float, b: Float, density: Float, detail: Float, local: Float, offset: Float
-        let lost: Float, blocked: Float, material: Float
-        var usable: Bool { material.isFinite && material > 0 }
-        var log: String {
-            "Y15/50/85/98=\([toe, mid, hi, shoulder]) color=\([a,b,density]) texture=\(detail) subject=\(local) split=\(offset) endpoints=\([lost,blocked])"
-        }
-        init(_ frame: Raster, _ rect: CGRect?) {
-            let w = frame.w, h = frame.h
-            let n = Float(w*h)
-            var hist = [Int](repeating: 0, count: 256)
-            var light = [Float](repeating: 0, count: w*h)
-            var red: Float = 0, yellow: Float = 0, chroma: Float = 0
-            var sum: Float = 0, subject: Float = 0, inside: Float = 0
-            var edge: Float = 0, flat: Float = 0, clipped: Float = 0, unique: Float = 0
-            var top: Float = 0
-            let roi = rect.map { CGRect(x: $0.minX * CGFloat(w), y: $0.minY * CGFloat(h),
-                                        width: $0.width * CGFloat(w), height: $0.height * CGFloat(h)) }
-            frame.data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
-                for i in light.indices {
-                    let r = Float(bytes[4*i]), g = Float(bytes[4*i+1]), b = Float(bytes[4*i+2])
-                    let y = 0.2126*r + 0.7152*g + 0.0722*b
-                    let bin = Int(y.rounded())
-                    if hist[bin] == 0 { unique += 1 }
-                    hist[bin] += 1
-                    let l = y/2.55
-                    light[i] = l
-                    sum += l
-                    let x = i%w, row = i/w
-                    if row < h/2 { top += l }
-                    if roi?.contains(CGPoint(x: x,y: row)) == true { subject += l; inside += 1 }
-                    let mx = max(r,g,b), mn = min(r,g,b)
-                    red += (r-g)/2.55
-                    yellow += ((r+g)/2-b)/2.55
-                    chroma += (mx-mn)/2.55
-                    if mx == 255 { clipped += 1 }
-                    if x>0 && row>0 {
-                        let delta = abs(l-light[i-1]) + abs(l-light[i-w])
-                        edge += delta
-                        if delta == 0 && (mx == 255 || mn == 0) { flat += 1 }
-                    }
-                }
-            }
-            func quantile(_ p: Float) -> Float {
-                var k = 0
-                for (j,v) in hist.enumerated() {
-                    k += v
-                    if Float(k) >= n*p { return Float(j)/2.55 }
-                }
-                return 100
-            }
-            toe = quantile(0.15); mid = quantile(0.5); hi = quantile(0.85); shoulder = quantile(0.98)
-            a = red/n; b = yellow/n; density = chroma/n; detail = edge/(2*n)
-            local = inside > 0 && inside < n ? subject/inside - (sum-subject)/(n-inside) : 0
-            offset = (2*top-sum)/n
-            lost = clipped/n; blocked = flat/n
-            material = unique > 1 ? detail * (1-blocked) : 0
-        }
-    }
-
-    private struct Proof {
-        let choice: Choice, meter: Meter, vision: Float?
-        var log: String { "\(choice.name) \(choice.controls) \(meter.log) Vision=\(vision.map { String($0) } ?? "unavailable")" }
-    }
-    private static let zero = [Float](repeating: 0, count: 13)
-    private static func alternatives(_ print: Proof, focus: CGRect?) -> [Choice] {
-        let s = print.choice.style, m = print.meter
-        let toe = m.mid-m.toe, reach = m.hi-m.mid
-        let imbalance = reach-toe
-        let shoulder = m.shoulder-m.hi
-        let step = sqrt(max(reach,toe))/10
-        var p = zero
-        p[1] = toe * 0.25
-        p[2] = imbalance/3
-        p[3] = -log1p(m.lost*100) - shoulder*0.18
-        p[4] = (reach - m.density) - log1p(m.lost*100)*8
-        p[5] = -m.a * m.lost
-        p[6] = -m.b * m.lost
-        if let area = focus {
-            p[7] = sqrt(abs(m.local)) * (m.local < 0 ? -1 : 1)
-            p[8] = Float(area.minX); p[9] = Float(area.minY)
-            p[10] = Float(area.width); p[11] = Float(area.height)
-        }
-        p[12] = (shoulder - m.detail) * 3
-        var ink = zero, lift = zero
-        ink[0] = step
-        lift[0] = -step
-        var light = p
-        light[0] = imbalance/50
-        light[1] = -m.offset
-        light[2] = -imbalance/3
-        light[3] = shoulder - log1p(m.lost*100)
-        light[4] = m.density - reach
-        light[7] = -p[7]
-        light[12] = -p[12]
-        return [Choice(style: s, kind: "加墨", controls: ink), Choice(style: s, kind: "减墨", controls: lift),
-                Choice(style: s, kind: "分区", controls: p), Choice(style: s, kind: "重配", controls: light)]
-    }
-
-    // PT020-PROOF. Each candidate is inspected alone. Do not present a strip
-    // to a model that might favour the first slot. Use the same evidence for all.
-    // Locate real reflected texture and chromatic material on A. The same native
-    // sites are used for every candidate. Never infer an object label from color.
     private static func sites(_ tile: Tile, canvas: CGSize, excluding focus: CGRect) -> [CGRect] {
         let w = Int(tile.rect.width), h = Int(tile.rect.height)
         guard w > 2, h > 2 else { return [] }
@@ -304,160 +205,357 @@ struct ODDEngine {
         return Array(rects.dropFirst())
     }
 
-    private struct Inspection {
-        let proof: Proof, crop: Meter, cropVision: Float?
+
+    private typealias Record = [String: Any]
+    private static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+    private static func resource(_ name: String) throws -> Data {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "json", subdirectory: "ODDResources")
+        else { throw fail("缺少模板执行合同") }
+        return try Data(contentsOf: url)
+    }
+    private static func oriented(_ data: Data) throws -> CIImage {
+        guard let source = CIImage(data: data, options: [.applyOrientationProperty: true]),
+              source.extent.width > 0, source.extent.height > 0, !source.extent.isInfinite
+        else { throw fail("照片解码失败") }
+        return source.transformed(by: CGAffineTransform(translationX: -source.extent.minX, y: -source.extent.minY))
+    }
+    private static func thumbnail(_ image: CIImage) -> CIImage {
+        let scale = min(1, 224 / max(image.extent.width, image.extent.height))
+        let w = max(1, Int(image.extent.width*scale)), h = max(1, Int(image.extent.height*scale))
+        return image.clampedToExtent().applyingFilter("CILanczosScaleTransform",
+            parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
+            .cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
+    }
+    private static func measure(_ tile: Tile, _ bytes: [UInt8]?, _ box: [Float]) throws -> [Float] {
+        var values = [Float](repeating: 0, count: 96)
+        let w = Int32(tile.rect.width), h = Int32(tile.rect.height)
+        guard box.count == 4 else { throw fail("选区无效") }
+        let ok: Int32
+        if let bytes {
+            guard bytes.count == tile.bytes.count else { throw fail("样片大小不一致") }
+            ok = odd_measure(tile.bytes, bytes, w, h, box, &values)
+        } else {
+            ok = odd_measure(tile.bytes, nil, w, h, box, &values)
+        }
+        guard ok == 1 && values.allSatisfy({ $0.isFinite }) else { throw fail("像素测量失败") }
+        return values
+    }
+    private static func assess(_ a: [Float], _ v: [Float], _ g: [Float]) -> [Float] {
+        var loss = [Float](repeating: 0, count: 9)
+        odd_assess(a, v, g, &loss)
+        return loss
+    }
+    private struct Print {
+        let choice: Choice
+        let meter: [Float]
+        let loss: [Float]
+        var record: Record {
+            ["kind": choice.kind, "parameters": choice.controls, "measurement": meter, "assessment": loss]
+        }
+    }
+    private struct Match {
+        let style: Style
+        let goal: [Float]
+        let candidates: [Print]
+        var order: Float {
+            candidates.filter { $0.loss[7] == 0 }.map { $0.loss[8] }.min() ?? .infinity
+        }
+        var record: Record {
+            ["template": style.key, "goal": goal, "prints": candidates.map { $0.record }]
+        }
     }
 
-    private static func rank(_ set: [Inspection]) -> [Inspection] {
-        let haveVision = set.allSatisfy { $0.proof.vision != nil }
-        let haveCrop = set.allSatisfy { $0.cropVision != nil }
-        // Visual preference uses Vision when every candidate has a result.
-        // On unsupported devices rank by retained detail and light separation.
-        // The fallback has no learned taste. Neither path certifies aesthetics.
-        func priority(_ item: Inspection) -> Float {
-            let m = item.proof.meter
-            if haveVision {
-                let whole = item.proof.vision!
-                return haveCrop ? (whole * 2 + item.cropVision!)/3 : whole
+    // All three prints start at the same scene samples. No JPEG is fed back as input.
+    private static func match(_ style: Style, tile: Tile, a: [Float], box: [Float]) throws -> Match {
+        var goal = [Float](repeating: 0, count: 12)
+        var p = [Float](repeating: 0, count: 52)
+        var prints: [Print] = []
+        for kind in ["C", "D", "E"] {
+            if let base = prints.first, let previous = prints.last {
+                var next = p
+                odd_step(a, base.meter, previous.meter, goal, p, &next)
+                p = next
             }
-            return log1p(item.crop.material) + log1p(m.material) + log1p(abs(m.local))
+            let choice = Choice(style: style, kind: kind, controls: p)
+            let v = try measure(tile, tile.printPixels(choice), box)
+            if kind == "C" {
+                odd_target(a, v, &goal)
+                p.replaceSubrange(8..<12, with: box)
+            }
+            prints.append(Print(choice: choice, meter: v, loss: assess(a, v, goal)))
         }
+        return Match(style: style, goal: goal, candidates: prints)
+    }
+
+    private static func maskPNG(_ bytes: Data, w: Int, h: Int) throws -> Data {
+        let out = NSMutableData()
+        guard let provider = CGDataProvider(data: bytes as CFData),
+              let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: w,
+                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0),
+                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+              let dst = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil)
+        else { throw fail("蒙版生成失败") }
+        CGImageDestinationAddImage(dst, image, nil)
+        guard CGImageDestinationFinalize(dst) else { throw fail("蒙版编码失败") }
+        return out as Data
+    }
+
+    // Probe the same kernel at decision resolution. State this scale in the ZIP.
+    private static func probe(_ tile: Tile, _ choice: Choice, labels: [String],
+                              masks: inout [String: Data]?) throws -> Record {
+        let w = Int(tile.rect.width), h = Int(tile.rect.height)
+        var rows = [Float](repeating: 0, count: 480)
+        var planes = [UInt8](repeating: 0, count: w*h*40)
+        var pixels = [UInt8](repeating: 0, count: w*h*4)
+        let style = choice.style
+        guard choice.controls.count == 52,
+              odd_trace(Int32(style.id), style.table, Int32(style.table.count), choice.controls, 52,
+                        tile.bytes, &pixels, Int32(w), Int32(h), 0, 0, Int32(w), Int32(h), &rows, &planes) == 1,
+              labels.count == Int(rows[0]), labels.count < 40 else { throw fail("执行顺序与模板不符") }
+        var stages: [Record] = []
+        for (i, label) in labels.enumerated() {
+            let values = Array(rows[((i+1)*12)..<((i+2)*12)])
+            var stage: Record = ["operator": label, "values": values]
+            if values[11] != 0 {
+                let path = "masks/\(choice.kind)-\(i).png"
+                let plane = Data(planes[(i*w*h)..<((i+1)*w*h)])
+                stage["mask"] = path
+                stage["maskRawSHA256"] = digest(plane)
+                if masks != nil { masks?[path] = try maskPNG(plane, w: w, h: h) }
+            }
+            stages.append(stage)
+        }
+        return ["stages": stages, "previewRGBASHA256": digest(Data(pixels))]
+    }
+
+    static func replay(original: Data, record: Data) throws -> [String: Data] {
+        let catalog = try resource("catalog")
+        guard let root = try JSONSerialization.jsonObject(with: record) as? Record,
+              root["sourceSHA256"] as? String == digest(original),
+              root["catalogSHA256"] as? String == digest(catalog),
+              let key = root["template"] as? String,
+              let style = try styles().first(where: { $0.key == key }),
+              let controls = root["replay"] as? [String: [NSNumber]],
+              let labels = root["sequence"] as? [String],
+              let probes = root["probes"] as? [String: Record]
+        else { throw fail("重放来源不一致") }
+        let image = try oriented(original)
+        let preview = thumbnail(image)
+        let tile = try Tile(preview, preview.extent)
+        var masks: [String: Data]? = [:]
+        var files: [String: Data] = [:]
+        for k in ["C", "D", "E"] {
+            guard let parameters = controls[k]?.map({ $0.floatValue }), parameters.count == 52 else {
+                throw fail("候选配方缺失")
+            }
+            let choice = Choice(style: style, kind: k, controls: parameters)
+            let check = try probe(tile, choice, labels: labels, masks: &masks)
+            guard check["previewRGBASHA256"] as? String == probes[k]?["previewRGBASHA256"] as? String
+            else { throw fail("重放与快门预览不一致") }
+            files[k + ".jpg"] = try autoreleasepool { try printArea(image, image.extent, choice).jpeg() }
+        }
+        for (key, data) in masks ?? [:] { files[key] = data }
+        return files
+    }
+
+    private struct Review {
+        let item: Print
+        let crop: Raster
+        let detailLoss: Float
+        let opinions: [Float]
+        var residual: Float { item.loss[8] + detailLoss }
+        // Prefer a lower measured residual. Vision contributes only among
+        // technically eligible candidates, never rescues a detected technical fault.
+        var order: Float {
+            guard !opinions.isEmpty else { return residual }
+            return residual - opinions.reduce(0,+)/Float(opinions.count)
+        }
+    }
+    private static func rank(_ set: [Review]) -> [Review] {
+        let complete = set.allSatisfy { $0.opinions.count == 2 }
         return set.sorted {
-            let a = priority($0), b = priority($1)
-            if a != b { return a > b }
-            return $0.proof.choice.name < $1.proof.choice.name
+            let x = complete ? $0.order : $0.residual, y = complete ? $1.order : $1.residual
+            return x == y ? $0.item.choice.name < $1.item.choice.name : x < y
         }
+    }
+    private static func opinions(_ choice: Choice, tile: Tile, crop: Raster) throws -> [Float] {
+        let rendered = try Raster(w: Int(tile.rect.width), h: Int(tile.rect.height), data: Data(tile.printPixels(choice)))
+        return [ODDVision.aesthetics(try rendered.cgImage()), ODDVision.aesthetics(try crop.cgImage())].compactMap { $0 }
     }
 
     func render(original: Data) throws -> ODDResult {
-        guard let source = CIImage(data: original, options: [.applyOrientationProperty: true]),
-              source.extent.width > 0, source.extent.height > 0, !source.extent.isInfinite
-        else { throw Self.fail("无法读取 A") }
-        let image = source.transformed(by: CGAffineTransform(translationX: -source.extent.minX,
-                                                              y: -source.extent.minY))
-        let scale = min(1, 224 / max(image.extent.width,image.extent.height))
-        let preview = image.clampedToExtent().applyingFilter("CILanczosScaleTransform",
-            parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
-        let w = max(1, Int(image.extent.width*scale)), h = max(1, Int(image.extent.height*scale))
-        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
-        let small = preview.cropped(to: bounds)
-        let tile = try Tile(small, bounds)
-        guard let view = Self.context.createCGImage(small, from: bounds, format: .RGBA8, colorSpace: Self.space)
+        let start = ProcessInfo.processInfo.systemUptime
+        func ms() -> Int { Int((ProcessInfo.processInfo.systemUptime-start)*1000) }
+        var memory: [Record] = []
+        func sample(_ stage: String) {
+            if let bytes = PhotoProcessingPipeline.memoryFootprint() {
+                memory.append(["stage": stage, "footprintBytes": bytes, "ms": ms()])
+            }
+        }
+        sample("start")
+        let image = try Self.oriented(original)
+        let preview = Self.thumbnail(image)
+        let tile = try Tile(preview, preview.extent)
+        guard let view = Self.context.createCGImage(preview, from: preview.extent, format: .RGBA8, colorSpace: Self.space)
         else { throw Self.fail("预览解码失败") }
         let focus = ODDVision.focus(view)
+        let empty = [Float](repeating: 0, count: 4)
+        let box: [Float] = focus.map { [Float($0.minX), Float($0.minY), Float($0.width), Float($0.height)] } ?? empty
         let size = image.extent.size
         let side = min(256, size.width, size.height)
         let x = min(max(0,(focus?.midX ?? 0.5)*size.width-side/2),size.width-side)
         let y = min(max(0,(focus?.midY ?? 0.5)*size.height-side/2),size.height-side)
         let roi = CGRect(x: floor(x), y: floor(y), width: side, height: side)
-        let extra = Self.sites(tile, canvas: size, excluding: roi)
-        let styles = try Self.styles()
-        var trace: [String] = []
+        let areas = [roi] + Self.sites(tile, canvas: size, excluding: roi)
+        let patches = try areas.map { try Tile(image, $0) }
+        let originals = try patches.map { try Self.measure($0,nil,empty) }
+        let a = try Self.measure(tile,nil,box)
+        let catalog = try Self.resource("catalog")
+        guard let recipes = try JSONSerialization.jsonObject(with: catalog) as? [Record],
+              let keys = try JSONSerialization.jsonObject(with: Self.resource("controls")) as? Record,
+              let steps = keys["stages"] as? [[String]], steps.count == 12, recipes.count == 12
+        else { throw Self.fail("模板执行合同损坏") }
+        var log = ["PT021 · C 直出 · D 分区求解 · E 从 A 重算",
+                   "原生纹理选区 \(areas) · Vision \(String(describing: focus))"]
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE
-        trace.append("PT020_INTERNAL_ODD")
+        log.append("PT021_INTERNAL_ODD")
 #endif
-        trace.append("PT020-PRINT · D65 extended sRGB / Lab → sRGB JPEG · crop \(roi) · saliency \(String(describing: focus))")
-        trace.append("顺序 inkΔ, L*15/50/85, C%, a*, b*, focus L*, xywh, band%")
-        let begin = ProcessInfo.processInfo.systemUptime
-        func proof(_ choice: Choice) throws -> Proof? {
-            try autoreleasepool {
-                let shot = Raster(w: w, h: h, data: Data(try tile.printPixels(choice)))
-                let meter = Meter(shot,focus)
-                guard meter.usable else {
-                    trace.append("reject \(choice.name) · 无空间信号")
-                    return nil
-                }
-                let item = Proof(choice: choice, meter: meter, vision: ODDVision.aesthetics(try shot.cgImage()))
-                trace.append(item.log)
-                return item
-            }
+        var doc: Record = [
+            "engine": "PT021.1", "sourceSHA256": Self.digest(original), "input": "upright A only",
+            "domain": "extended encoded sRGB / D65 Lab, linear EV, sRGB JPEG",
+            "size": [Int(size.width), Int(size.height)], "previewSize": [view.width,view.height],
+            "catalogSHA256": Self.digest(catalog), "contract": keys, "templates": recipes,
+            "focus": box, "focusType": focus == nil ? "absent" : "Vision.saliency_soft_bounds",
+            "scene": ODDVision.scene(view), "sourceMeasurement": a,
+            "nativeAreas": areas.map { [$0.minX, $0.minY, $0.width, $0.height] },
+            "nativeOriginals": originals
+        ]
+        sample("analysis")
+        var matches: [Match] = []
+        for style in try Self.styles().shuffled() {
+            matches.append(try autoreleasepool { try Self.match(style, tile: tile, a: a, box: box) })
         }
-        let direct = try styles.shuffled().compactMap { try proof(Choice(style: $0, kind: "直出", controls: Self.zero)) }
-        // Measure only actual sensor-scale structure at the inspection sites.
-        // A completely flat original patch cannot support a loss diagnosis.
-        let textured = try extra.filter { rect in
-            let site = try Tile(image,rect)
-            let p = site.bytes
-            return stride(from: 4,to: p.count,by: 4).contains { i in
-                let dr = abs(p[i]-p[i-4])
-                let dg = abs(p[i+1]-p[i-3])
-                let db = abs(p[i+2]-p[i-2])
-                return dr + dg + db > Float(1)/255
-            }
+        matches.sort { $0.order == $1.order ? $0.style.key < $1.style.key : $0.order < $1.order }
+        doc["matching"] = matches.map { $0.record }
+        sample("template_search")
+        var attempts: [Record] = []
+        func record() throws -> Data {
+            doc["elapsedMS"] = ms()
+            doc["memorySamples"] = memory
+            doc["review"] = attempts
+            return try JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys, .withoutEscapingSlashes])
         }
-        trace.append("原生纹理选区 \(textured)")
-        var remaining = Self.rank(direct.map { Inspection(proof: $0, crop: $0.meter, cropVision: nil) })
-        var final: Inspection?
-        while !remaining.isEmpty {
-            let picks = remaining.prefix(2).map { $0.proof }
-            remaining.removeFirst(picks.count)
-            var proofs = picks
-            for base in picks {
-                proofs.append(contentsOf: try Self.alternatives(base, focus: focus).compactMap { try proof($0) })
-            }
-            var native: [Inspection] = []
-            var patches: [String: Raster] = [:]
-            for item in proofs.shuffled() {
-                try autoreleasepool {
-                    for rect in textured {
-                        let sample = try Self.printArea(image,rect,item.choice)
-                        let material = Meter(sample,nil)
-                        trace.append("材质 \(item.choice.name) \(rect.origin) \(material.log)")
-                        // A whole clipped patch with no remaining spatial variation
-                        // is not evidence of recoverable texture.
-                        if material.detail == 0 && material.blocked > 0 {
-                            trace.append("reject \(item.choice.name) · 材质区完全平坦且通道截断")
-                            return
-                        }
-                    }
-                    let crop = try Self.printArea(image,roi,item.choice)
-                    patches[item.choice.name] = crop
-                    let meter = Meter(crop,nil)
-                    // A blank patch (e.g. sky) cannot be used to reject a whole image.
-                    let opinion = meter.usable ? ODDVision.aesthetics(try crop.cgImage()) : nil
-                    trace.append("1:1 \(item.choice.name) \(meter.log) Vision=\(String(describing: opinion))")
-                    native.append(Inspection(proof: item,crop: meter,cropVision: opinion))
-                }
-            }
-            let ordered = Self.rank(native)
-            guard let first = ordered.first else {
-                trace.append("重新匹配 · 无有效材质印样")
-                continue
-            }
-            // Repeat independent inference on both finalists in reverse order.
-            // Reversing an already-scored array would not recheck the model.
-            var rerun: [Inspection] = []
-            for item in ordered.prefix(2).reversed() {
-                let c = item.proof.choice
-                guard let pixels = patches[c.name] else { throw Self.fail("原生选区缺失") }
-                if item.proof.vision == nil {
-                    rerun.append(item)
+        for match in matches {
+            let i = match.style.id
+            var reviews: [Review] = []
+            for print in match.candidates.shuffled() {
+                let choice = print.choice
+                var report: Record = ["name": choice.name, "ms": ms(), "previewFaultBits": Int(print.loss[7])]
+                guard print.loss[7] == 0 else {
+                    report["reject"] = "preview"
+                    attempts.append(report)
                     continue
                 }
-                guard let repeatPrint = try proof(c) else { continue }
-                let nativeOpinion = item.cropVision == nil ? nil : ODDVision.aesthetics(try pixels.cgImage())
-                rerun.append(Inspection(proof: repeatPrint, crop: item.crop, cropVision: nativeOpinion))
+                var native: [[Float]] = []
+                var central: Raster?
+                var destroyed = false
+                var damage: Float = 0
+                for j in areas.indices {
+                    let crop = try Self.printArea(image, areas[j], choice)
+                    if j == 0 { central = crop }
+                    let v = try Self.measure(patches[j], Array(crop.data), empty)
+                    native.append(v)
+                    if originals[j][8] > 0 {
+                        damage += v[23]+v[24]+v[25]
+                        if v[23]+v[24] > 0.5 || (v[8] == 0 && v[30] > 0) { destroyed = true }
+                    }
+                }
+                report["nativeMeasurements"] = native
+                log.append("1:1 \(choice.name) · \(native.count) 个位置 · 端点与色块 \(damage)")
+                guard !destroyed, let crop = central else {
+                    report["reject"] = "native_texture_collapse"
+                    attempts.append(report)
+                    continue
+                }
+                let opinion = try Self.opinions(choice, tile: tile, crop: crop)
+                report["vision"] = opinion
+                attempts.append(report)
+                reviews.append(Review(item: print, crop: crop, detailLoss: damage/Float(areas.count), opinions: opinion))
             }
-            guard first.proof.choice.name == Self.rank(rerun).first?.proof.choice.name else {
-                trace.append("重新匹配 · 最后两张反序复审分歧")
+            let order = Self.rank(reviews)
+            guard let first = order.first else {
+                attempts.append(["retry": match.style.key, "reason": "no_eligible_proof"])
                 continue
             }
-            trace.append("反序复核 \(rerun.map { $0.proof.choice.name })")
-            trace.append("端侧排序 " + (native.allSatisfy { $0.proof.vision != nil } ? "Vision" : "技术代理"))
-            trace.append(ordered.map { $0.proof.choice.name }.joined(separator: " > "))
-            final = first
-            break
+            let rerun: [Review] = try order.prefix(2).reversed().map { r in
+                let next = try Self.opinions(r.item.choice, tile: tile, crop: r.crop)
+                return Review(item: r.item, crop: r.crop, detailLoss: r.detailLoss, opinions: next)
+            }
+            let names = order.map { $0.item.choice.kind }
+            let repeated = Self.rank(rerun).map { $0.item.choice.kind }
+            attempts.append(["template": match.style.key, "order": names, "reverseCheck": repeated,
+                             "visionRepeat": rerun.map { $0.opinions }])
+            guard first.item.choice.kind == repeated.first else {
+                attempts.append(["retry": match.style.key, "reason": "unstable_order"])
+                continue
+            }
+            log.append("反序复核 \(repeated) · 端侧排序 \(names)")
+            log.append("预览与审片 \(ms()) ms")
+            sample("native_review")
+            for review in order {
+                let choice = review.item.choice
+                let jpeg: Data = try autoreleasepool {
+                    let frame = try Self.printArea(image, image.extent, choice)
+                    sample("full_rgba")
+                    return try frame.jpeg()
+                }
+                let decoded = try Self.oriented(jpeg)
+                guard decoded.extent.size == size else { throw Self.fail("成片尺寸不符") }
+                let small = Self.thumbnail(decoded)
+                let result = try Tile(small, small.extent)
+                let actual = result.bytes.map { UInt8(clamping: Int(($0*255).rounded())) }
+                let values = try Self.measure(tile, actual, box)
+                let assessment = Self.assess(a, values, match.goal)
+                let hash = Self.digest(jpeg)
+                var decision: Record = [
+                    "fullJPEG": choice.name, "ms": ms(), "sha256": hash,
+                    "decoded": values, "assessment": assessment
+                ]
+                if assessment[7] != 0 {
+                    decision["reject"] = "full_jpeg"
+                    attempts.append(decision)
+                    continue
+                }
+                decision["decision"] = "accepted_after_native_and_JPEG_review"
+                attempts.append(decision)
+                var probes: [String: Record] = [:], controls: [String: [Float]] = [:]
+                var discard: [String: Data]?
+                for print in match.candidates {
+                    let c = print.choice
+                    controls[c.kind] = c.controls
+                    probes[c.kind] = try Self.probe(tile, c, labels: steps[i], masks: &discard)
+                }
+                doc["template"] = match.style.key
+                doc["templateRecipe"] = recipes[i]
+                doc["sequence"] = steps[i]
+                doc["goal"] = match.goal
+                doc["replay"] = controls
+                doc["probes"] = probes
+                doc["final"] = choice.kind
+                doc["finalSHA256"] = hash
+                log.append("选用 \(choice.name) · LUT SHA256 \(choice.style.signature)")
+                log.append("Film simulations from GlassMeter by Glass Works (glass-works.ai) · CC BY 4.0 · 33³ Float32")
+                log.append("https://github.com/TrondW/glassmeter-film-looks · https://creativecommons.org/licenses/by/4.0/")
+                log.append("成片 SHA256 " + hash)
+                sample("accepted")
+                return ODDResult(jpeg: jpeg, name: choice.name, trace: log.joined(separator: "\n"), record: try record())
+            }
         }
-        guard let selection = final?.proof.choice else { throw Self.fail("没有可用印样，保留原图") }
-        let previewTime = ProcessInfo.processInfo.systemUptime - begin
-        trace.append("预览与审片 \(Int(previewTime*1000)) ms · 选用 \(selection.name) · \(selection.controls)")
-        trace.append("LUT SHA256 \(selection.style.signature)")
-        trace.append("Film simulations from GlassMeter by Glass Works (glass-works.ai) · CC BY 4.0 · 33³ Float32")
-        trace.append("https://github.com/TrondW/glassmeter-film-looks · https://creativecommons.org/licenses/by/4.0/")
-        let full = try Self.printArea(image, image.extent, selection)
-        let jpeg = try full.jpeg()
-        trace.append("成片 SHA256 " + SHA256.hash(data: jpeg).map { String(format: "%02x",$0) }.joined())
-        return ODDResult(jpeg: jpeg, name: selection.name, trace: trace.joined(separator: "\n"))
+        doc["state"] = "rejected"
+        sample("rejected")
+        throw ODDRejection(record: try record())
     }
 }
 #endif

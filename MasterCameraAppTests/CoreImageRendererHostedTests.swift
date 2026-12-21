@@ -1510,3 +1510,157 @@ extension CoreImageRendererHostedTests {
     }
 }
 #endif
+
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+private actor ODDPayloadRecorder: PhotoLibraryAssetWriting {
+    private(set) var payloads: [Data] = []
+    func authorizationStatus() async -> PhotoLibraryWriteAuthorization { .authorized }
+    func requestAuthorization() async -> PhotoLibraryWriteAuthorization { .authorized }
+    func createAsset(_ payload: PhotoLibraryAssetPayload) async throws -> String {
+        payloads.append(payload.data)
+        return UUID().uuidString
+    }
+}
+
+extension CoreImageRendererHostedTests {
+    // Inspect the stored ZIP32 entries, not just a substring in a manifest.
+    private func oddFiles(
+        _ photo: CapturedPhoto, _ status: SaveState, photos: Bool,
+        historical: ODDExport.HistoricalComparison? = nil
+    ) throws -> [String: Data] {
+        let url = try ODDExport.makeArchive(for: photo, saveState: status, includePhotos: photos,
+                                            historical: historical)
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let zip = try Data(contentsOf: url)
+        var offset = 0
+        var files: [String: Data] = [:]
+        func little(_ start: Int, _ length: Int) -> Int {
+            let position = offset + start
+            return zip[position..<(position + length)].reversed().reduce(0) { $0 * 256 + Int($1) }
+        }
+        while offset + 30 <= zip.count && little(0, 4) == 0x04034b50 {
+            XCTAssertEqual(little(8, 2), 0)
+            let first = offset + 30, last = first + little(26, 2)
+            let payload = last + little(28, 2), end = payload + little(18, 4)
+            guard end <= zip.count else { throw TestError.decoding }
+            let name = String(decoding: zip[first..<last], as: UTF8.self)
+            XCTAssertNil(files.updateValue(zip.subdata(in: payload..<end), forKey: name))
+            offset = end
+        }
+        return files
+    }
+
+    func testPT021SequentialShuttersInspectFullJPEGAndControls() throws {
+        var identities = Set<String>()
+        for variant in [ProductionFixtureVariant.balanced, .warmAccent, .roadVehicle] {
+            try autoreleasepool {
+                let bytes = try productionJPEG(width: 1408, height: 1008, variant: variant)
+                let capture = CapturedPhoto(originalImageData: bytes, capturedAt: Date())
+                let photo = try PhotoProcessingPipeline.processShutter(capture, useODD: true)
+                let evidence = try XCTUnwrap(photo.oddEvidence)
+                let record = try XCTUnwrap(JSONSerialization.jsonObject(with: evidence.record) as? [String: Any])
+                let keys = try XCTUnwrap(record["replay"] as? [String: [NSNumber]])
+                XCTAssertEqual(Set(keys.keys), ["C", "D", "E"])
+                for params in keys.values { XCTAssertEqual(params.count, 52) }
+                let matches = try XCTUnwrap(record["matching"] as? [[String: Any]])
+                XCTAssertEqual(matches.count, 12)
+                for row in matches {
+                    let proofs = try XCTUnwrap(row["prints"] as? [[String: Any]])
+                    XCTAssertEqual(proofs.count, 3)
+                    for proof in proofs {
+                        XCTAssertEqual((proof["measurement"] as? [NSNumber])?.count, 96)
+                    }
+                }
+                let review = try XCTUnwrap(record["review"] as? [[String: Any]])
+                XCTAssertEqual((review.last?["decoded"] as? [NSNumber])?.count, 96)
+                let id = DiagnosticBundleExporter.sourceSHA256(bytes)
+                XCTAssertEqual(id, record["sourceSHA256"] as? String)
+                XCTAssertTrue(identities.insert(id).inserted)
+                XCTAssertEqual(record["finalSHA256"] as? String, DiagnosticBundleExporter.sourceSHA256(photo.editedImageData))
+                XCTAssertEqual(photo.originalImageData, bytes)
+                XCTAssertTrue(photo.hasCompletedProcessing)
+                print("PT021_SIMULATOR", variant, evidence.name, evidence.diagnostics)
+            }
+        }
+    }
+
+    func testODDArchiveBindsShutterPreviewReplayAndPhotosPayload() async throws {
+        let bytes = try productionJPEG(width: 752, height: 504, variant: .balanced)
+        let capture = CapturedPhoto(originalImageData: bytes, capturedAt: Date())
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OriginalPhotoRetentionStore(persistence: FileOriginalRetentionPersistence(rootURL: root))
+        let staged = try await store.stageOriginal(data: bytes, captureID: capture.id, capturedAt: capture.capturedAt)
+        let preview = try PhotoProcessingPipeline.processShutter(
+            capture.replacingOriginalRetentionReceipt(staged), useODD: true
+        )
+        let metadata = try oddFiles(preview, .idle, photos: false)
+        XCTAssertEqual(Set(metadata.keys), Set(["record.json", "manifest.json", "trace.txt"]))
+        XCTAssertEqual(metadata["record.json"], preview.oddEvidence?.record)
+        let pending = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: XCTUnwrap(metadata["manifest.json"])
+        ) as? [String: Any])
+        XCTAssertEqual(pending["finalCommitConfirmed"] as? Bool, false)
+        XCTAssertNil(pending["confirmedPhotosPayloadSHA256"])
+        XCTAssertEqual(pending["captureID"] as? String, capture.id.uuidString)
+
+        let recorder = ODDPayloadRecorder()
+        let coordinator = PhotoSaveCoordinator(store: store, writer: recorder)
+        let outcome = try await coordinator.save(.init(
+            captureID: preview.id, capturedAt: preview.capturedAt,
+            originalData: preview.originalImageData, originalReceipt: preview.originalRetentionReceipt,
+            approvedEditedData: preview.hasCompletedProcessing ? preview.editedImageData : nil
+        ))
+        let saved = preview.recordingODDSave(outcome)
+        let history = try PhotoProcessingPipeline.processShutter(capture, useODD: false)
+        let comparison = try ODDExport.HistoricalComparison(history)
+        let files = try oddFiles(saved, .saved, photos: true, historical: comparison)
+        let sent = await recorder.payloads
+        XCTAssertEqual(sent, [bytes, preview.editedImageData])
+        XCTAssertEqual(files["B_history.jpg"], history.editedImageData)
+        XCTAssertNotEqual(files["FINAL.jpg"], files["B_history.jpg"])
+        XCTAssertEqual(files["A." + DiagnosticBundleExporter.imageFileExtension(bytes)], bytes)
+        XCTAssertEqual(files["FINAL.jpg"], preview.editedImageData)
+        XCTAssertEqual(files["FINAL.jpg"], sent.last)
+        XCTAssertEqual(files["record.json"], metadata["record.json"])
+        let confirmed = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: XCTUnwrap(files["manifest.json"])
+        ) as? [String: Any])
+        XCTAssertEqual(confirmed["finalCommitConfirmed"] as? Bool, true)
+        XCTAssertEqual(confirmed["sourceSHA256"] as? String, DiagnosticBundleExporter.sourceSHA256(bytes))
+        XCTAssertEqual(confirmed["confirmedPhotosPayloadSHA256"] as? String,
+                       DiagnosticBundleExporter.sourceSHA256(preview.editedImageData))
+        for key in ["C.jpg", "D.jpg", "E.jpg"] {
+            let image = try imageProperties(XCTUnwrap(files[key]))
+            XCTAssertEqual(image[kCGImagePropertyPixelWidth] as? Int, 752)
+            XCTAssertEqual(image[kCGImagePropertyPixelHeight] as? Int, 504)
+        }
+        XCTAssertTrue(files.keys.contains { $0.hasPrefix("masks/") && $0.hasSuffix(".png") })
+        let evidence = try XCTUnwrap(preview.oddEvidence)
+        let invalid = capture.completingODD(jpeg: preview.editedImageData + Data([0]), evidence: evidence)
+        XCTAssertThrowsError(try oddFiles(invalid, .idle, photos: false))
+        let other = CapturedPhoto(originalImageData: bytes, capturedAt: capture.capturedAt)
+        XCTAssertThrowsError(try oddFiles(
+            other.completingODD(jpeg: preview.editedImageData, evidence: evidence), .idle, photos: false
+        ))
+    }
+
+    func testODDRejectedArchiveContainsOnlyOriginalAndFailureEvidence() throws {
+        let bytes = try productionJPEG(width: 192, height: 128, variant: .indoorNeutral)
+        let capture = CapturedPhoto(originalImageData: bytes, capturedAt: Date())
+        let rejection = ODDExport.rejected(capture, error: PhotoProcessingError.qualityValidationFailed("test"))
+        XCTAssertFalse(rejection.hasCompletedProcessing)
+        XCTAssertTrue(rejection.editedImageData.isEmpty)
+        let files = try oddFiles(rejection, .processingFailedOriginalAvailable, photos: true)
+        XCTAssertEqual(files["A." + DiagnosticBundleExporter.imageFileExtension(bytes)], bytes)
+        XCTAssertNil(files["FINAL.jpg"])
+        XCTAssertNil(files["E.jpg"])
+        let manifest = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: XCTUnwrap(files["manifest.json"])
+        ) as? [String: Any])
+        XCTAssertEqual(manifest["renderStatus"] as? String, "failed_original_only")
+        XCTAssertNil(manifest["finalSHA256"])
+        XCTAssertThrowsError(try oddFiles(capture, .idle, photos: false))
+    }
+}
+#endif

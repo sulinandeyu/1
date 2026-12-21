@@ -15,7 +15,7 @@ struct PhotoPreviewView: View {
     @State private var diagnosticArchive: DiagnosticArchiveShareItem?
     @State private var diagnosticExportError: String?
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
-    @State private var historicalJPEG: Data?
+    @State private var historical: ODDExport.HistoricalComparison?
     @State private var renderingHistory = false
     @State private var historyFailure: String?
 #endif
@@ -83,7 +83,7 @@ struct PhotoPreviewView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("重拍")
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
-                        .disabled(renderingHistory)
+                        .disabled(renderingHistory || isExportingDiagnostics || saveState.isSaving)
 #endif
 
                         Spacer()
@@ -127,7 +127,7 @@ struct PhotoPreviewView: View {
                                     ? "保存原图和 AI 成片"
                                     : "保存可恢复原图")
                         )
-                        .disabled(saveState.isSaving || saveState.isCompleted)
+                        .disabled(saveState.isSaving || saveState.isCompleted || isExportingDiagnostics)
                     }
                 }
                 .foregroundStyle(.white)
@@ -191,7 +191,7 @@ struct PhotoPreviewView: View {
             ForEach(availableVersions) { version in
                 Button {
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
-                    if version == .historical, historicalJPEG == nil {
+                    if version == .historical, historical == nil {
                         renderHistory()
                         return
                     }
@@ -260,7 +260,7 @@ struct PhotoPreviewView: View {
         case .odd:
             return photo.editedImage
         case .historical:
-            return historicalJPEG.flatMap { UIImage(data: $0) }
+            return historical.flatMap { UIImage(data: $0.jpeg) }
 #endif
         }
     }
@@ -307,7 +307,7 @@ struct PhotoPreviewView: View {
     // The comparison is lazy and view-local. It cannot replace the edited
     // bytes held by CameraViewModel or create a second Photos transaction.
     private func renderHistory() {
-        guard !renderingHistory, photo.oddEvidence != nil else { return }
+        guard !renderingHistory, !isExportingDiagnostics, photo.oddEvidence != nil else { return }
         renderingHistory = true
         historyFailure = nil
         let input = CapturedPhoto(
@@ -317,16 +317,34 @@ struct PhotoPreviewView: View {
         Task { @MainActor in
             defer { renderingHistory = false }
             do {
-                historicalJPEG = try await Task.detached(priority: .userInitiated) {
+                historical = try await Task.detached(priority: .userInitiated) {
                     let history = try PhotoProcessingPipeline.processShutter(input, useODD: false)
-                    guard history.hasCompletedProcessing else {
-                        throw PhotoProcessingError.qualityValidationFailed("历史 B 不可用")
-                    }
-                    return history.editedImageData
+                    return try ODDExport.HistoricalComparison(history)
                 }.value
                 selectedVersion = .historical
             } catch {
                 historyFailure = error.localizedDescription
+            }
+        }
+    }
+
+    private func exportODD(includePhotos: Bool) {
+        guard !renderingHistory, !isExportingDiagnostics, !saveState.isSaving else { return }
+        isExportingDiagnostics = true
+        diagnosticExportError = nil
+        let capture = photo
+        let status = saveState
+        let comparison = historical
+        Task { @MainActor in
+            defer { isExportingDiagnostics = false }
+            do {
+                let url = try await Task.detached(priority: .userInitiated) {
+                    try ODDExport.makeArchive(for: capture, saveState: status, includePhotos: includePhotos,
+                                              historical: comparison)
+                }.value
+                diagnosticArchive = DiagnosticArchiveShareItem(url: url)
+            } catch {
+                diagnosticExportError = error.localizedDescription
             }
         }
     }
@@ -341,6 +359,29 @@ struct PhotoPreviewView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 Text("ODD 实验 · \(evidence.name)").bold()
+                Menu {
+                    Button("仅导出数据") { exportODD(includePhotos: false) }
+                    Button(evidence.rejection == nil ? "包含照片与蒙版" : "包含原图与失败记录") {
+                        exportODD(includePhotos: true)
+                    }
+                } label: {
+                    Label(isExportingDiagnostics ? "正在生成 ODD 诊断…" : "导出 ODD 诊断 ZIP",
+                          systemImage: "archivebox")
+                        .font(.caption.bold())
+                        .foregroundStyle(.black)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(.white, in: RoundedRectangle(cornerRadius: 10))
+                }
+                .disabled(isExportingDiagnostics || renderingHistory || saveState.isSaving)
+                if evidence.rejection == nil {
+                    Text(evidence.confirmedEditedSHA256 == nil
+                        ? "FINAL 来自 ODD 预览，尚无相册保存确认。"
+                        : "相册已确认保存，FINAL 与送存文件一致。")
+                    Text("含照片时从原图重放 C/D/E。")
+                    Text(historical == nil ? "需要对照可先点「历史 B」。" : "另含同图历史 B 对照，不参与 ODD。")
+                }
+                Text("仅在本机生成。原图可能含位置等信息，请自行选择分享目的地。")
                 ShareLink("分享本次处理记录（不含照片）", item: details)
                 Text(evidence.diagnostics)
                 if let historyFailure { Text(historyFailure) }
@@ -501,7 +542,7 @@ struct PhotoPreviewView: View {
                                 } else {
                                     Image(systemName: "archivebox")
                                 }
-                                Text(isExportingDiagnostics ? "正在生成诊断 ZIP…" : "一键导出 A/B/D/E1/E2/M·Task2A 诊断 ZIP")
+                                Text(isExportingDiagnostics ? "正在生成诊断 ZIP…" : "导出相册导入诊断 ZIP（不含 ODD）")
                                     .font(.caption.weight(.semibold))
                             }
                             .foregroundStyle(.black)
@@ -511,7 +552,7 @@ struct PhotoPreviewView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(isExportingDiagnostics)
-                        .accessibilityLabel("一键导出 A、B、D、E1、E2、M Task 2-A 诊断证据 ZIP")
+                        .accessibilityLabel("导出相册导入诊断 ZIP，不含 ODD 快门成片")
                     }
 
                     if !photo.processingStagePreviews.isEmpty {

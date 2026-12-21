@@ -5,11 +5,13 @@ static int layers(Tile t, int style, const float *table, const float *p) {
 case 0: { // silver
     peak(t);
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SOFTLIGHT, (V){0.0f, 0.0f, 0.0f}, (1.0f + p[0])*1.0f);
+    mark(t,0,NULL);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(m.L, 68.0f, 28.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], MULTIPLY, (V){0.30196078431372547f, 0.4745098039215686f, 0.49019607843137253f}, (0.41f)*t.weight[i]);
+    mark(t,0,t.weight);
     convert(t, 1);
     static const Segment segments[]={
         {0.0f, 8.0f, -0.0015105216733870977f, 0.03708417338709678f, 0.0f, 0.5f},
@@ -21,31 +23,41 @@ case 0: { // silver
         {76.0f, 100.0f, -7.624662114098732e-05f, -0.003158344003414429f, 0.619718309859155f, 84.0f},
     };
     for (int i=0; i<t.n; ++i) t.p[i].x=curve(t.p[i].x,segments,7);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=grade(t.p[i], (const Knot[]){{0.0f, 0.0f, 0.0f}, {21.0f, -2.0f, -1.5f}, {51.0f, -2.0f, -1.0f}, {90.0f, 0.0f, -1.0f}}, 4);
+    mark(t,1,NULL);
     detail(t, 0.0f, 0.0f, 0.8f, 0.0f, 0.18f, NULL);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(m.L, 50.0f, 94.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i]=density(t.p[i], 1.0f+-0.53f*t.weight[i]);
+    mark(t,1,t.weight);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(fabsf(remainderf(m.H-335.0f, 360)), 54.0f, 22.0f) * ramp(m.C, 3.0f, 16.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i]=density(t.p[i], 1.0f+0.33f*t.weight[i]);
+    mark(t,1,t.weight);
     for (int i=0; i<t.n; ++i) t.p[i]=rotate(t.p[i], -0.19198621771937624f*t.weight[i]);
+    mark(t,1,t.weight);
     for (int i=0; i<t.n; ++i) t.p[i].x+=5.0f*t.weight[i];
+    mark(t,1,t.weight);
     convert(t, 0);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(m.peak, 5.0f, 24.0f) * ramp(m.L, 40.0f, 79.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SCREEN, (V){0.8392156862745098f, 0.9372549019607843f, 1.0f}, (0.26f)*t.weight[i]);
+    mark(t,0,t.weight);
     return 0;
 }
 case 1: { // honey
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SOFTLIGHT, (V){0.0f, 0.0f, 0.0f}, (0.94f + p[0])*1.0f);
+    mark(t,0,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=wheel(t.p[i], (const Knot[]){{0.0f, 0.0f, 3.0f}, {26.0f, -1.0f, 7.0f}, {46.0f, -6.0f, 17.0f}, {68.0f, -20.0f, 29.0f}, {90.0f, -24.0f, 8.0f}, {125.0f, -10.0f, -21.0f}, {179.0f, 6.0f, -28.0f}, {211.0f, 1.0f, -46.0f}, {280.0f, 0.0f, -9.0f}, {360.0f, 0.0f, 3.0f}}, 10);
+    mark(t,0,NULL);
     convert(t, 1);
     static const Segment segments[]={
         {0.0f, 10.0f, -6.144721233689143e-05f, 0.00994780545670224f, 0.40666666666666673f, 1.0f},
@@ -57,32 +69,40 @@ case 1: { // honey
         {95.0f, 100.0f, -0.01639675919267461f, 0.2325950429071383f, 1.2469437652811737f, 84.0f},
     };
     for (int i=0; i<t.n; ++i) t.p[i].x=curve(t.p[i].x,segments,7);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=grade(t.p[i], (const Knot[]){{0.0f, 0.0f, 0.0f}, {30.0f, 0.0f, 0.2f}, {63.0f, 2.2f, 2.0f}, {92.0f, 0.6f, -1.0f}}, 4);
+    mark(t,1,NULL);
     convert(t, 0);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(m.y, 480.0f, 875.0f) * ramp(m.C, 36.0f, 6.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SOFTLIGHT, (V){0.01568627450980392f, 0.023529411764705882f, 0.03137254901960784f}, (0.91f)*t.weight[i]);
+    mark(t,0,t.weight);
     convert(t, 1);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(fabsf(remainderf(m.H-42.0f, 360)), 39.0f, 13.0f) * ramp(m.C, 4.0f, 27.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i].x+=(t.p[i].x-42.0f)*0.18f*t.weight[i];
+    mark(t,1,t.weight);
     for (int i=0; i<t.n; ++i) t.p[i].x+=8.0f*t.weight[i];
+    mark(t,1,t.weight);
     convert(t, 0);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(fabsf(remainderf(m.H-42.0f, 360)), 39.0f, 13.0f) * ramp(m.C, 4.0f, 27.0f) * ramp(m.L, 36.0f, 72.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SCREEN, (V){0.9882352941176471f, 0.7725490196078432f, 0.34901960784313724f}, (0.12f)*t.weight[i]);
+    mark(t,0,t.weight);
     return 0;
 }
 case 2: { // pine
     peak(t);
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SOFTLIGHT, (V){0.0196078431372549f, 0.058823529411764705f, 0.09019607843137255f}, (0.94f + p[0])*1.0f);
+    mark(t,0,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=wheel(t.p[i], (const Knot[]){{0.0f, -5.0f, 9.0f}, {50.0f, -3.0f, 12.0f}, {79.0f, 12.0f, -19.0f}, {112.0f, 17.0f, -16.0f}, {167.0f, 2.0f, 3.0f}, {223.0f, 0.0f, -16.0f}, {311.0f, -2.0f, 12.0f}, {360.0f, -5.0f, 9.0f}}, 8);
+    mark(t,0,NULL);
     convert(t, 1);
     static const Segment segments[]={
         {0.0f, 10.0f, -6.067864271457113e-05f, 0.011273453093812379f, 0.4933333333333333f, 1.0f},
@@ -94,24 +114,31 @@ case 2: { // pine
         {95.0f, 100.0f, 0.0f, 0.0f, 1.0f, 94.0f},
     };
     for (int i=0; i<t.n; ++i) t.p[i].x=curve(t.p[i].x,segments,7);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=grade(t.p[i], (const Knot[]){{0.0f, 0.0f, 0.0f}, {25.0f, -2.0f, -3.0f}, {63.0f, 0.0f, -1.0f}, {94.0f, 2.0f, 2.0f}}, 4);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(fabsf(remainderf(m.H-4.0f, 360)), 65.0f, 34.0f) * ramp(m.C, 6.0f, 28.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i].x+=9.0f*t.weight[i];
+    mark(t,1,t.weight);
     detail(t, 2.0f, 0.0f, 12.0f, 0.0f, 0.1f, t.weight);
+    mark(t,1,t.weight);
     convert(t, 0);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(m.peak, 5.0f, 24.0f) * ramp(m.L, 40.0f, 79.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], OVERLAY, (V){0.8588235294117647f, 0.8745098039215686f, 0.5176470588235295f}, (0.34f)*t.weight[i]);
+    mark(t,0,t.weight);
     return 0;
 }
 case 3: { // arc
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SOFTLIGHT, (V){0.07058823529411765f, 0.1411764705882353f, 0.25098039215686274f}, (0.56f + p[0])*1.0f);
+    mark(t,0,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=gains(t.p[i], (V){0.9f, 1.0f, 1.26f});
+    mark(t,0,NULL);
     convert(t, 1);
     static const Segment segments[]={
         {0.0f, 10.0f, -1.0062893081761448e-05f, 0.010767295597484272f, 0.6933333333333335f, 1.0f},
@@ -123,24 +150,30 @@ case 3: { // arc
         {95.0f, 100.0f, -0.0009728887945069786f, 0.017572025199971742f, 0.7364620938628158f, 94.0f},
     };
     for (int i=0; i<t.n; ++i) t.p[i].x=curve(t.p[i].x,segments,7);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=grade(t.p[i], (const Knot[]){{0.0f, 0.0f, -1.0f}, {14.0f, -1.0f, -2.0f}, {29.0f, -3.0f, -3.0f}, {57.0f, -1.0f, 0.0f}, {85.0f, 2.0f, 3.0f}}, 5);
+    mark(t,1,NULL);
     convert(t, 0);
     for (int i=0; i<t.n; ++i) t.p[i]=wheel(t.p[i], (const Knot[]){{0.0f, -5.0f, 19.0f}, {20.0f, 0.0f, 11.0f}, {58.0f, -10.0f, -17.0f}, {84.0f, -27.0f, -37.0f}, {129.0f, 11.0f, -15.0f}, {188.0f, 0.0f, -16.0f}, {228.0f, -8.0f, -9.0f}, {285.0f, 0.0f, 0.0f}, {360.0f, -5.0f, 19.0f}}, 9);
+    mark(t,0,NULL);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(fabsf(remainderf(m.H-18.0f, 360)), 41.0f, 15.0f) * ramp(m.C, 6.0f, 28.0f) * ramp(m.L, 21.0f, 69.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SCREEN, (V){1.0f, 0.4549019607843137f, 0.19607843137254902f}, (0.19f)*t.weight[i]);
+    mark(t,0,t.weight);
     convert(t, 1);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(m.L, 74.0f, 23.0f);
     }
     detail(t, 1.0f, 4.0f, 18.0f, 8.0f, 0.21f, t.weight);
+    mark(t,1,t.weight);
     return 1;
 }
 case 4: { // slate
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SOFTLIGHT, (V){0.10196078431372549f, 0.13725490196078433f, 0.1607843137254902f}, (0.52f + p[0])*1.0f);
+    mark(t,0,NULL);
     convert(t, 1);
     static const Segment segments[]={
         {0.0f, 10.0f, -0.0002890575479566282f, 0.020090575479566275f, 0.39800000000000013f, 1.3f},
@@ -152,26 +185,35 @@ case 4: { // slate
         {95.0f, 100.0f, 0.00033425902549860887f, -0.009224943196162572f, 0.43776824034334766f, 96.0f},
     };
     for (int i=0; i<t.n; ++i) t.p[i].x=curve(t.p[i].x,segments,7);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=grade(t.p[i], (const Knot[]){{0.0f, 0.0f, -1.0f}, {23.0f, -2.0f, -2.0f}, {56.0f, -0.5f, 0.0f}, {91.0f, 0.5f, 2.0f}}, 4);
+    mark(t,1,NULL);
     detail(t, 1.0f, 2.0f, 19.0f, 3.0f, 0.16f, NULL);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(fabsf(remainderf(m.H-211.0f, 360)), 67.0f, 26.0f) * ramp(m.C, 4.0f, 20.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i].x+=-7.0f*t.weight[i];
+    mark(t,1,t.weight);
     for (int i=0; i<t.n; ++i) t.p[i]=density(t.p[i], 1.0f+-0.16f*t.weight[i]);
+    mark(t,1,t.weight);
     for (int i=0; i<t.n; ++i) t.p[i]=rotate(t.p[i], -0.12217304763960307f*t.weight[i]);
+    mark(t,1,t.weight);
     convert(t, 0);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(fabsf(remainderf(m.H-18.0f, 360)), 41.0f, 15.0f) * ramp(m.C, 6.0f, 28.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], OVERLAY, (V){0.8f, 0.6470588235294118f, 0.5058823529411764f}, (0.32f)*t.weight[i]);
+    mark(t,0,t.weight);
     return 0;
 }
 case 5: { // apricot
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SOFTLIGHT, (V){0.38823529411764707f, 0.2627450980392157f, 0.20784313725490197f}, (0.43f + p[0])*1.0f);
+    mark(t,0,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=mix(t.p[i], cube(t.p[i],table), 0.74f*1.0f);
+    mark(t,0,NULL);
     convert(t, 1);
     static const Segment segments[]={
         {0.0f, 10.0f, 2.3282718727404284e-05f, 0.009100506146059284f, 0.8066666666666668f, 4.0f},
@@ -183,14 +225,19 @@ case 5: { // apricot
         {95.0f, 100.0f, -9.611858024892506e-05f, 0.0019415779593519923f, 0.5926950747094631f, 94.0f},
     };
     for (int i=0; i<t.n; ++i) t.p[i].x=curve(t.p[i].x,segments,7);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=grade(t.p[i], (const Knot[]){{0.0f, 1.0f, -2.0f}, {35.0f, 2.0f, 0.0f}, {85.0f, 1.0f, 4.0f}}, 3);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=density(t.p[i], 1.0f+-0.07f*1.0f);
+    mark(t,1,NULL);
     convert(t, 0);
     for (int i=0; i<t.n; ++i) t.p[i]=wheel(t.p[i], (const Knot[]){{0.0f, 5.0f, 7.0f}, {32.0f, -2.0f, 3.0f}, {75.0f, -12.0f, -15.0f}, {117.0f, -12.0f, -21.0f}, {193.0f, 2.0f, -5.0f}, {240.0f, -10.0f, -16.0f}, {320.0f, 0.0f, -2.0f}, {360.0f, 5.0f, 7.0f}}, 8);
+    mark(t,0,NULL);
     return 0;
 }
 case 6: { // haze
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SOFTLIGHT, (V){0.09019607843137255f, 0.12941176470588237f, 0.16470588235294117f}, (0.58f + p[0])*1.0f);
+    mark(t,0,NULL);
     convert(t, 1);
     static const Segment segments[]={
         {0.0f, 10.0f, -0.00031034482758620643f, 0.02310344827586206f, 0.5f, 1.0f},
@@ -202,31 +249,40 @@ case 6: { // haze
         {95.0f, 100.0f, -0.006040359000743152f, 0.09177613902703936f, 0.892128279883382f, 90.0f},
     };
     for (int i=0; i<t.n; ++i) t.p[i].x=curve(t.p[i].x,segments,7);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=grade(t.p[i], (const Knot[]){{0.0f, 0.0f, 0.0f}, {30.0f, 1.0f, -4.0f}, {60.0f, -2.0f, -2.0f}, {96.0f, 1.0f, 2.0f}}, 4);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=density(t.p[i], 1.0f+-0.13f*1.0f);
+    mark(t,1,NULL);
     convert(t, 0);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(m.y, 635.0f, 120.0f) * ramp(m.L, 40.0f, 79.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], MULTIPLY, (V){0.5607843137254902f, 0.6313725490196078f, 0.7137254901960784f}, (0.52f)*t.weight[i]);
+    mark(t,0,t.weight);
     convert(t, 1);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(m.L, 50.0f, 94.0f);
     }
     detail(t, 1.0f, 2.0f, 31.0f, 7.0f, 0.38f, t.weight);
+    mark(t,1,t.weight);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(fabsf(remainderf(m.H-18.0f, 360)), 41.0f, 15.0f) * ramp(m.C, 6.0f, 28.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i]=density(t.p[i], 1.0f+0.17f*t.weight[i]);
+    mark(t,1,t.weight);
     for (int i=0; i<t.n; ++i) t.p[i].x+=5.0f*t.weight[i];
+    mark(t,1,t.weight);
     return 1;
 }
 case 7: { // linen
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SOFTLIGHT, (V){0.29411764705882354f, 0.2823529411764706f, 0.2549019607843137f}, (0.34f + p[0])*1.0f);
+    mark(t,0,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=mix(t.p[i], cube(t.p[i],table), 0.36f*1.0f);
+    mark(t,0,NULL);
     convert(t, 1);
     static const Segment segments[]={
         {0.0f, 10.0f, -1.0062893081761448e-05f, 0.010767295597484272f, 0.6933333333333335f, 1.0f},
@@ -238,20 +294,26 @@ case 7: { // linen
         {95.0f, 100.0f, -9.611858024892506e-05f, 0.0019415779593519923f, 0.5926950747094631f, 93.0f},
     };
     for (int i=0; i<t.n; ++i) t.p[i].x=curve(t.p[i].x,segments,7);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=grade(t.p[i], (const Knot[]){{0.0f, 0.0f, 0.0f}, {21.0f, -1.0f, -2.5f}, {47.0f, -2.0f, -0.2f}, {70.0f, -1.0f, 1.5f}, {96.0f, -1.0f, -1.8f}}, 5);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=density(t.p[i], 1.0f+-0.16f*1.0f);
+    mark(t,1,NULL);
     convert(t, 0);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(m.L, 56.0f, 18.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SOFTLIGHT, (V){0.2901960784313726f, 0.43137254901960786f, 0.4745098039215686f}, (0.37f)*t.weight[i]);
+    mark(t,0,t.weight);
     return 0;
 }
 case 8: { // saffron
     peak(t);
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SOFTLIGHT, (V){0.15294117647058825f, 0.09411764705882353f, 0.08235294117647059f}, (0.43f + p[0])*1.0f);
+    mark(t,0,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=wheel(t.p[i], (const Knot[]){{0.0f, 3.0f, 6.0f}, {19.0f, -5.0f, 12.0f}, {38.0f, -4.0f, -3.0f}, {56.0f, -7.0f, -18.0f}, {86.0f, -9.0f, -12.0f}, {120.0f, 0.0f, 2.0f}, {203.0f, 4.0f, -21.0f}, {274.0f, 1.0f, 3.0f}, {360.0f, 3.0f, 6.0f}}, 9);
+    mark(t,0,NULL);
     convert(t, 1);
     static const Segment segments[]={
         {0.0f, 10.0f, -0.00047826086956521686f, 0.02478260869565217f, 0.3f, 1.0f},
@@ -263,20 +325,27 @@ case 8: { // saffron
         {95.0f, 100.0f, 0.00019923798903447753f, -0.017678654400148673f, 0.48341232227488146f, 97.0f},
     };
     for (int i=0; i<t.n; ++i) t.p[i].x=curve(t.p[i].x,segments,7);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=grade(t.p[i], (const Knot[]){{0.0f, 0.0f, 0.0f}, {35.0f, 0.0f, -2.0f}, {79.0f, 1.0f, 0.8f}}, 3);
+    mark(t,1,NULL);
     detail(t, 0.0f, 0.0f, 1.2f, 0.0f, 0.14f, NULL);
+    mark(t,1,NULL);
     detail(t, 4.0f, 0.0f, 22.0f, 0.0f, 0.09f, NULL);
+    mark(t,1,NULL);
     convert(t, 0);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(m.peak, 5.0f, 24.0f) * ramp(m.L, 40.0f, 79.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SCREEN, (V){1.0f, 0.7647058823529411f, 0.5058823529411764f}, (0.13f)*t.weight[i]);
+    mark(t,0,t.weight);
     return 0;
 }
 case 9: { // chrome
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SOFTLIGHT, (V){0.08235294117647059f, 0.1568627450980392f, 0.2235294117647059f}, (0.4f + p[0])*1.0f);
+    mark(t,0,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=mix(t.p[i], cube(t.p[i],table), 0.62f*1.0f);
+    mark(t,0,NULL);
     convert(t, 1);
     static const Segment segments[]={
         {0.0f, 10.0f, 4.055944055944005e-05f, 0.003594405594405603f, 0.86f, 1.0f},
@@ -288,20 +357,28 @@ case 9: { // chrome
         {95.0f, 100.0f, -0.0031752055660973963f, 0.051359898798228915f, 0.8225806451612904f, 94.0f},
     };
     for (int i=0; i<t.n; ++i) t.p[i].x=curve(t.p[i].x,segments,7);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=grade(t.p[i], (const Knot[]){{0.0f, 0.0f, 0.0f}, {22.0f, 1.0f, -3.0f}, {62.0f, 0.0f, 1.0f}, {92.0f, 0.0f, 3.0f}}, 4);
+    mark(t,1,NULL);
     detail(t, 1.0f, 3.0f, 24.0f, 5.0f, 0.13f, NULL);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(fabsf(remainderf(m.H-211.0f, 360)), 67.0f, 26.0f) * ramp(m.C, 4.0f, 20.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i]=rotate(t.p[i], -0.12217304763960307f*t.weight[i]);
+    mark(t,1,t.weight);
     for (int i=0; i<t.n; ++i) t.p[i]=density(t.p[i], 1.0f+-0.12f*t.weight[i]);
+    mark(t,1,t.weight);
     for (int i=0; i<t.n; ++i) t.p[i].x+=-4.0f*t.weight[i];
+    mark(t,1,t.weight);
     return 1;
 }
 case 10: { // ember
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SOFTLIGHT, (V){0.0392156862745098f, 0.0196078431372549f, 0.011764705882352941f}, (0.82f + p[0])*1.0f);
+    mark(t,0,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=wheel(t.p[i], (const Knot[]){{0.0f, 7.0f, 12.0f}, {23.0f, 1.0f, 28.0f}, {39.0f, -4.0f, 11.0f}, {59.0f, -13.0f, -22.0f}, {105.0f, 12.0f, -54.0f}, {171.0f, 5.0f, -65.0f}, {218.0f, -3.0f, -56.0f}, {290.0f, 0.0f, -41.0f}, {360.0f, 7.0f, 12.0f}}, 9);
+    mark(t,0,NULL);
     convert(t, 1);
     static const Segment segments[]={
         {0.0f, 10.0f, 3.362831858407134e-05f, 0.003663716814159279f, 0.66f, 1.0f},
@@ -313,24 +390,31 @@ case 10: { // ember
         {95.0f, 100.0f, -0.0033434927036074848f, 0.05500355448705521f, 1.008569545154911f, 91.0f},
     };
     for (int i=0; i<t.n; ++i) t.p[i].x=curve(t.p[i].x,segments,7);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=grade(t.p[i], (const Knot[]){{0.0f, 0.0f, 0.0f}, {27.0f, -1.0f, -2.0f}, {65.0f, 1.0f, 1.0f}, {89.0f, 0.0f, 0.0f}}, 4);
+    mark(t,1,NULL);
     detail(t, 0.0f, 0.0f, 1.0f, 0.0f, 0.12f, NULL);
+    mark(t,1,NULL);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(fabsf(remainderf(m.H-18.0f, 360)), 41.0f, 15.0f) * ramp(m.C, 6.0f, 28.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i].x+=9.0f*t.weight[i];
+    mark(t,1,t.weight);
     convert(t, 0);
     for (int i=0; i<t.n; ++i) {
         Mask m=t.mask[i];
         t.weight[i]=ramp(fabsf(remainderf(m.H-42.0f, 360)), 39.0f, 13.0f) * ramp(m.C, 4.0f, 27.0f);
     }
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], HARDLIGHT, (V){0.9647058823529412f, 0.6078431372549019f, 0.27058823529411763f}, (0.23f)*t.weight[i]);
+    mark(t,0,t.weight);
     return 0;
 }
 case 11: { // noir
     for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SOFTLIGHT, (V){0.0f, 0.0f, 0.0f}, (0.48f + p[0])*1.0f);
+    mark(t,0,NULL);
     for (int i=0; i<t.n; ++i) t.p[i]=mix(t.p[i], cube(t.p[i],table), 1.0f*1.0f);
+    mark(t,0,NULL);
     convert(t, 1);
     static const Segment segments[]={
         {0.0f, 10.0f, -0.00047826086956521686f, 0.02478260869565217f, 0.3f, 1.0f},
@@ -342,7 +426,9 @@ case 11: { // noir
         {95.0f, 100.0f, -9.611858024892506e-05f, 0.0019415779593519923f, 0.5926950747094631f, 96.0f},
     };
     for (int i=0; i<t.n; ++i) t.p[i].x=curve(t.p[i].x,segments,7);
+    mark(t,1,NULL);
     detail(t, 1.0f, 3.0f, 23.0f, 6.0f, 0.19f, NULL);
+    mark(t,1,NULL);
     return 1;
 }
     default: return -1;

@@ -436,8 +436,12 @@ final class CameraViewModel: ObservableObject {
                         .replacingOriginalRetentionReceipt(receipt)
                     saveState = .savedOriginalMemoryRescue
                 case .captured(let outcome):
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+                    self.capturedPhoto = capturedPhoto.recordingODDSave(outcome)
+#else
                     self.capturedPhoto = capturedPhoto
                         .replacingOriginalRetentionReceipt(outcome.originalReceipt)
+#endif
                     saveState = outcome.editedAssetIdentifier == nil
                         ? .savedOriginalOnly
                         : .saved
@@ -545,6 +549,11 @@ final class CameraViewModel: ObservableObject {
                 }
 #else
                 capturedPhoto = preparedPhoto
+#endif
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+                if renderWithODD {
+                    capturedPhoto = ODDExport.rejected(preparedPhoto, error: error)
+                }
 #endif
                 saveState = .processingFailedOriginalAvailable
                 errorMessage = "照片处理失败，原图安全副本仍可恢复：\(error.localizedDescription)"

@@ -31,6 +31,19 @@ enum ODDVision {
         }
     }
 
+    /// Labels are diagnostic context. They never select a recipe.
+    static func scene(_ cg: CGImage) -> [String: Float] {
+        let request = VNClassifyImageRequest()
+        do {
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([request])
+            var names = [String: Float]()
+            for entry in (request.results ?? []).prefix(6) { names[entry.identifier] = entry.confidence }
+            return names
+        } catch {
+            return [:]
+        }
+    }
+
     /// Optional Vision preference signal on a real rendered candidate.
     /// Keep the raw signed result. Missing evidence must not become a zero.
     static func aesthetics(_ cg: CGImage) -> Float? {

@@ -30,6 +30,8 @@ let package = Package(
                 "ImageEngine/LocalAdjustmentProcessor.swift",
                 "ImageEngine/ODDEngine.swift",
                 "ImageEngine/ODDVision.swift",
+                "ImageEngine/ODDExport.swift",
+                "ImageEngine/ODDFeedback.inc",
                 "ImageEngine/ODDPrint.c",
                 "ImageEngine/ODDPrint.h",
                 "ImageEngine/ODDStyles.inc",

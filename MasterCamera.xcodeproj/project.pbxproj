@@ -50,6 +50,7 @@
 		2A0000000000000000000001 /* CoreImageRendererHostedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000000000000000000011 /* CoreImageRendererHostedTests.swift */; };
 		D02000000000000000000001 /* ODDEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = D02000000000000000000101 /* ODDEngine.swift */; };
 		D02000000000000000000002 /* ODDVision.swift in Sources */ = {isa = PBXBuildFile; fileRef = D02000000000000000000102 /* ODDVision.swift */; };
+		D02100000000000000000002 /* ODDExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = D02100000000000000000102 /* ODDExport.swift */; };
 		D02000000000000000000003 /* ODDPrint.c in Sources */ = {isa = PBXBuildFile; fileRef = D02000000000000000000103 /* ODDPrint.c */; settings = {COMPILER_FLAGS = "-O3"; }; };
 		D02000000000000000000004 /* ODDResources in Resources */ = {isa = PBXBuildFile; fileRef = D02000000000000000000106 /* ODDResources */; };
 /* End PBXBuildFile section */
@@ -112,6 +113,7 @@
 		2A0000000000000000000012 /* MasterCameraAppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MasterCameraAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		D02000000000000000000101 /* ODDEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ODDEngine.swift; sourceTree = "<group>"; };
 		D02000000000000000000102 /* ODDVision.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ODDVision.swift; sourceTree = "<group>"; };
+		D02100000000000000000102 /* ODDExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ODDExport.swift; sourceTree = "<group>"; };
 		D02000000000000000000103 /* ODDPrint.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = ODDPrint.c; sourceTree = "<group>"; };
 		D02000000000000000000104 /* ODDPrint.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ODDPrint.h; sourceTree = "<group>"; };
 		D02000000000000000000105 /* ODDStyles.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ODDStyles.inc; sourceTree = "<group>"; };
@@ -243,6 +245,7 @@
 				D0000000000000000000019A /* DisplayRGBFilmCube.swift */,
 				D02000000000000000000101 /* ODDEngine.swift */,
 				D02000000000000000000102 /* ODDVision.swift */,
+				D02100000000000000000102 /* ODDExport.swift */,
 				D02000000000000000000103 /* ODDPrint.c */,
 				D02000000000000000000104 /* ODDPrint.h */,
 				D02000000000000000000105 /* ODDStyles.inc */,
@@ -446,6 +449,7 @@
 				A0000000000000000000000B /* CoreImageRenderer.swift in Sources */,
 				D02000000000000000000001 /* ODDEngine.swift in Sources */,
 				D02000000000000000000002 /* ODDVision.swift in Sources */,
+				D02100000000000000000002 /* ODDExport.swift in Sources */,
 				D02000000000000000000003 /* ODDPrint.c in Sources */,
 				A0000000000000000000000E /* AutomaticEditingRecipe.swift in Sources */,
 				A0000000000000000000000F /* PhotoAnalysis.swift in Sources */,

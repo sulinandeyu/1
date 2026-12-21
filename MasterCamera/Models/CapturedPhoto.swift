@@ -24,9 +24,14 @@ struct CapturedPhoto: Identifiable, Equatable, Sendable {
 
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
     struct ODDEvidence: Equatable, Sendable {
+        let captureID: UUID
         let name: String
         let trace: String
         let diagnostics: String
+        let record: Data
+        var rejection: String?
+        var confirmedEditedSHA256: String?
+        var reusedEditedAsset: Bool?
     }
 
     private(set) var oddEvidence: ODDEvidence?
@@ -43,6 +48,19 @@ struct CapturedPhoto: Identifiable, Equatable, Sendable {
             originalRetentionReceipt: originalRetentionReceipt
         )
         result.oddEvidence = evidence
+        return result
+    }
+
+    // Bind a successful Photos transaction to the immutable payload sent by
+    // savePhotos. Add-only access does not permit reading the asset back.
+    func recordingODDSave(_ outcome: PhotoLibrarySaveOutcome) -> CapturedPhoto {
+        let receipt = outcome.originalReceipt
+        var result = replacingOriginalRetentionReceipt(receipt)
+        guard oddEvidence != nil, hasCompletedProcessing,
+              receipt.captureID == id, receipt.isCommittedToPhotoLibrary,
+              outcome.editedAssetIdentifier?.isEmpty == false else { return result }
+        result.oddEvidence?.confirmedEditedSHA256 = DiagnosticBundleExporter.sourceSHA256(editedImageData)
+        result.oddEvidence?.reusedEditedAsset = outcome.editedWasAlreadySaved
         return result
     }
 #endif
@@ -97,8 +115,9 @@ struct CapturedPhoto: Identifiable, Equatable, Sendable {
 
     var hasCompletedProcessing: Bool {
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
-        if oddEvidence != nil {
-            return !isDiagnosticImport && !editedImageData.isEmpty && editedImageData != originalImageData
+        if let oddEvidence {
+            return oddEvidence.captureID == id && oddEvidence.rejection == nil
+                && !isDiagnosticImport && !editedImageData.isEmpty && editedImageData != originalImageData
         }
 #endif
         guard let qualityCheck else { return false }

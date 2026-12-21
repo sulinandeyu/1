@@ -107,8 +107,11 @@ for idx,(key, item) in enumerate(graph.items()):
                     emit('    detail(t, '+vec([f,s,b,u,g/100])+', '+('t.weight' if zone else 'NULL')+');')
                 else:
                     raise ValueError(op)
+                emit('    mark(t,1,'+('t.weight' if zone else 'NULL')+');')
         else:
             raise ValueError(action)
+        if not lab:
+            emit('    mark(t,0,'+('t.weight' if zone else 'NULL')+');')
     emit('    return '+str(int(lab))+';\n}')
     margins.append(max(margin,0))
     catalog.append(dict(id=idx,key=key,title=item['title'],film=film,sourceSHA256=digest,sha256=packed,base=recipe))

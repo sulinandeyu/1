@@ -60,7 +60,8 @@ final class PhotoProcessingPipeline {
             + " · 系统热状态 \(thermalStart) → \(thermalEnd)"
         return photo.completingODD(
             jpeg: result.jpeg,
-            evidence: .init(name: result.name, trace: result.trace, diagnostics: diagnostics)
+            evidence: .init(captureID: photo.id, name: result.name, trace: result.trace,
+                            diagnostics: diagnostics, record: result.record)
         )
     }
 
@@ -3150,7 +3151,7 @@ final class PhotoProcessingPipeline {
         Int((seconds * 1_000).rounded())
     }
 
-    private static func memoryFootprint() -> UInt64? {
+    static func memoryFootprint() -> UInt64? {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(
             MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size

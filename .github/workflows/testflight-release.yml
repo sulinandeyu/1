@@ -163,10 +163,13 @@ jobs:
                                 ("XGitCommitSHA", "GITHUB_SHA")]:
               if info[key] != os.environ[variable]:
                   raise RuntimeError(f"Unexpected archive {key}")
-          if b"PT020_INTERNAL_ODD" not in (app / info["CFBundleExecutable"]).read_bytes():
+          if b"PT021_INTERNAL_ODD" not in (app / info["CFBundleExecutable"]).read_bytes():
               raise RuntimeError("Missing XIAOSU_INTERNAL_CAPTURE_EVIDENCE marker")
 
           resources = app / "ODDResources"
+          controls = json.loads((resources / "controls.json").read_text())
+          if len(controls["parameters"]) != 52 or len(controls["stages"]) != 12:
+              raise RuntimeError("ODD feedback contract missing")
           credits = (resources / "credits.txt").read_text(encoding="utf-8")
           if "GlassMeter" not in credits or "creativecommons.org/licenses/by/4.0" not in credits:
               raise RuntimeError("Missing ODD LUT attribution or license")
@@ -178,7 +181,7 @@ jobs:
               data = (resources / name).read_bytes()
               if len(data) != 33**3 * 3 * 4 or hashlib.sha256(data).hexdigest() != digest:
                   raise RuntimeError(f"Corrupt LUT {name}")
-          print(f"PT020_INTERNAL_ODD verified {len(catalog)} templates and {len(films)} LUTs")
+          print(f"PT021_INTERNAL_ODD verified {len(catalog)} templates and {len(films)} LUTs")
           PY
 
       - name: Create export options

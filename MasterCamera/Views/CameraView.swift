@@ -49,7 +49,7 @@ struct CameraView: View {
         .onDisappear(perform: viewModel.onDisappear)
         .fullScreenCover(item: $viewModel.capturedPhoto) { photo in
             PhotoPreviewView(
-                photo: photo,
+                photo: viewModel.capturedPhoto?.id == photo.id ? (viewModel.capturedPhoto ?? photo) : photo,
                 saveState: viewModel.saveState,
                 onSave: viewModel.saveCapturedPhoto,
                 onRetake: viewModel.dismissPreview
