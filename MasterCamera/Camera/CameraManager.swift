@@ -46,8 +46,19 @@ final class CameraManager: NSObject, ObservableObject {
 
     func startSession() {
         sessionQueue.async { [weak self] in
-            guard let self, self.isConfigured, !self.session.isRunning else { return }
-            self.session.startRunning()
+            guard let self, self.isConfigured else { return }
+            self.resumeConfiguredSession()
+        }
+    }
+
+    // Called on sessionQueue. Reappearing after a full-screen preview
+    // invokes prepare() again even when the camera is already configured.
+    private func resumeConfiguredSession() {
+        if !session.isRunning { session.startRunning() }
+        let running = session.isRunning
+        Task { @MainActor in
+            guard self.state == .checkingPermission || self.state == .idle || self.state == .ready else { return }
+            self.state = running ? .ready : .failed("相机会话未能恢复，请重试。")
         }
     }
 
@@ -156,7 +167,7 @@ final class CameraManager: NSObject, ObservableObject {
         sessionQueue.async { [weak self] in
             guard let self else { return }
             if self.isConfigured {
-                self.startSession()
+                self.resumeConfiguredSession()
                 return
             }
             self.configureSession(position: .back)

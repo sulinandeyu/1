@@ -11,11 +11,22 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Select installed Xcode 26
+        run: |
+          set -eu
+          DEVELOPER=$(python3 - <<'PY'
+          import pathlib, re
+          paths = pathlib.Path('/Applications').glob('Xcode_26.*.app')
+          print(max(paths, key=lambda path: tuple(map(int, re.findall(r'\d+', path.name)))) / 'Contents/Developer')
+          PY
+          )
+          echo "DEVELOPER_DIR=$DEVELOPER" >> "$GITHUB_ENV"
 
       - name: Show Xcode version
         run: xcodebuild -version

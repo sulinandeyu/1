@@ -86,9 +86,7 @@ struct PhotoPreviewView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("重拍")
-#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
-                        .disabled(renderingHistory || isExportingDiagnostics || saveState.isSaving)
-#endif
+                        .disabled(secondaryWork != nil || isExportingDiagnostics || saveState.isSaving)
 
                         Spacer()
 
@@ -177,6 +175,7 @@ struct PhotoPreviewView: View {
         }
         .sheet(item: $diagnosticArchive) { item in
             DiagnosticShareSheet(activityItems: [item.url])
+                .onDisappear { try? FileManager.default.removeItem(at: item.url) }
         }
         .alert("诊断导出失败", isPresented: Binding(
             get: { diagnosticExportError != nil },
@@ -292,9 +291,10 @@ struct PhotoPreviewView: View {
         guard scenePhase != .background, let bytes = previewBytes, !bytes.isEmpty else { return }
         let edge = Int(max(UIScreen.main.nativeBounds.width, UIScreen.main.nativeBounds.height))
         do {
+            let owner = photo.id.uuidString
             let image = try await PhotoWork.run(id: UUID(), source: "preview") {
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
-                ODDSessions.mark("display_thumbnail", ["longEdge": String(edge)])
+                ODDSessions.mark("display_thumbnail", ["longEdge": String(edge), "captureID": owner])
 #endif
                 return Self.thumbnail(bytes, edge: edge)
             }

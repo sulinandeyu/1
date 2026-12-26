@@ -1649,9 +1649,23 @@ extension CoreImageRendererHostedTests {
             approvedEditedData: preview.hasCompletedProcessing ? preview.editedImageData : nil
         ))
         let saved = preview.recordingODDSave(outcome)
-        let history = try PhotoProcessingPipeline.processShutter(capture, useODD: false)
+        let history = try ODDSessions.run(id: capture.id, source: "history_compare") {
+            try PhotoProcessingPipeline.processShutter(capture, useODD: false)
+        }
+        try trace22("history")
         let comparison = try ODDExport.HistoricalComparison(history)
-        let files = try oddFiles(saved, .saved, photos: true, historical: comparison)
+        try ODDSessions.run(id: UUID(), source: "preview") {
+            ODDSessions.mark("display_thumbnail", ["captureID": capture.id.uuidString])
+            XCTAssertNotNil(PhotoPreviewView.thumbnail(saved.editedImageData,edge: 240))
+        }
+        try trace22("preview")
+        let files = try ODDSessions.run(id: capture.id, source: "odd_zip") {
+            try oddFiles(saved, .saved, photos: true, historical: comparison)
+        }
+        try trace22("zip")
+        XCTAssertNotNil(files["memory-history_compare.json"])
+        XCTAssertNotNil(files["memory-preview.json"])
+        XCTAssertNotNil(files["memory-zip-in-progress.json"])
         let sent = await recorder.payloads
         XCTAssertEqual(sent, [bytes, preview.editedImageData])
         XCTAssertEqual(files["B_history.jpg"], history.editedImageData)
@@ -1702,14 +1716,14 @@ extension CoreImageRendererHostedTests {
 }
 #endif
 
-#if DEBUG
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
 extension CoreImageRendererHostedTests {
     private func trace22(_ label: String) throws {
         let bytes = try XCTUnwrap(ODDSessions.recent())
         let doc = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
         XCTAssertEqual(doc["state"] as? String, "completed")
         let rows = try XCTUnwrap(doc["stages"] as? [[String: Any]])
-        if label != "legacy" {
+        if !["legacy","history","preview","zip"].contains(label) {
             XCTAssertFalse(rows.contains { ($0["stage"] as? String)?.hasPrefix("legacy_") == true })
             XCTAssertTrue(rows.contains { ($0["stage"] as? String) == "tiled_print" })
         }

@@ -69,6 +69,7 @@ enum ODDExport {
         var files = ["record.json": evidence.record, "trace.txt": Data(evidence.trace.utf8)]
         files["memory-session.json"] = evidence.memorySession
         files["memory-save.json"] = evidence.saveSession
+        for (key, bytes) in ODDSessions.extraRecords(for: photo.id) { files[key] = bytes }
         var images: [[String: Any]] = []
         func addImage(_ name: String, _ bytes: Data, _ provenance: String, _ hash: String) {
             var info = DiagnosticBundleExporter.oddImageIdentity(bytes)

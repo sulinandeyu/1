@@ -1649,7 +1649,7 @@ private enum NativeZipArchiveWriter {
         }
 
         do {
-            for entry in entries {
+            func appendEntry(_ entry: DiagnosticExportEntry) throws {
                 guard entry.data.count <= Int(UInt32.max) else {
                     throw DiagnosticBundleExportError.archiveTooLarge
                 }
@@ -1678,6 +1678,18 @@ private enum NativeZipArchiveWriter {
                 centralRecords.append(CentralRecord(name: name, crc32: crc, size: size, offset: offset))
             }
 
+            for entry in entries {
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+                if entry.role == "ODD" { try ODDSessions.check() }
+#endif
+                try appendEntry(entry)
+            }
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+            // Snapshot after writing actual ODD payloads and before the central directory.
+            if entries.first?.role == "ODD", let trace = ODDSessions.currentZIP() {
+                try appendEntry(.init(path: "memory-zip-in-progress.json", data: trace, role: "ODD"))
+            }
+#endif
             for entry in fileEntries {
                 let attributes = try FileManager.default.attributesOfItem(atPath: entry.fileURL.path)
                 guard let fileSizeNumber = attributes[.size] as? NSNumber else {

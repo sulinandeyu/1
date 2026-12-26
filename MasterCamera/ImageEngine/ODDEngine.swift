@@ -32,6 +32,23 @@ struct ODDEngine {
     private static func fail(_ reason: String) -> PhotoProcessingError {
         .qualityValidationFailed("ODD · \(reason)")
     }
+    private struct InvalidTrial: Error { let kind: String }
+
+    // Known simultaneous scratch: Lab + seven float planes + masks, input
+    // and output, plus a CI half-float tile. Recompute with the actual halo.
+    private static func scratch(block: Int, halo: Int, width: Int, height: Int) -> Int {
+        let side = block + 2*halo
+        let pixelCount = min(side,width)*min(side,height)
+        return pixelCount*(12+28+20+16+4+8) + min(block,height)*width*4
+    }
+    private static func canAllocate(_ bytes: Int) -> Bool {
+#if targetEnvironment(simulator)
+        // Simulator has no iOS per-process Jetsam entitlement.
+        return true
+#else
+        return bytes < Int(clamping: os_proc_available_memory())
+#endif
+    }
     private struct Entry: Decodable {
         let id: Int
         let key: String
@@ -134,14 +151,12 @@ struct ODDEngine {
         var halo: Int { Int(odd_margin(Int32(style.id))) + (controls[12] == 0 ? 0 : 18) }
     }
 
-#if DEBUG
     // Instrument the actual decoder and tile kernel, including halo and global mask coordinates.
     static func verificationPixels(_ bytes: Data, style: Style, controls: [Float], block: Int) throws -> Data {
         let frame = try Frame(bytes)
         let c = Choice(style: style, kind: "test", controls: controls)
         return try printArea(frame, frame.extent, c, block: block).data
     }
-#endif
     static func clearCaches() { context.clearCaches() }
 
     // PT022-MEM. A single ImageIO decode. Crop *before* creating a CI image so
@@ -165,9 +180,10 @@ struct ODDEngine {
                   let h = meta[kCGImagePropertyPixelHeight] as? Int,
                   w > 0, h > 0, w <= 65500, h <= 65500, w*h <= Int(Int32.max)/4
             else { throw ODDEngine.fail("照片格式或尺寸不支持，请选择 HEIC、JPEG 或 PNG 的已显影照片") }
-            let budget = os_proc_available_memory()
             let bytesPerPixel = (meta[kCGImagePropertyDepth] as? Int ?? 8) > 8 ? 8 : 4
-            guard !log || budget == 0 || w*h*bytesPerPixel < Int(clamping: budget) else {
+            let maxHalo = (0..<12).map { Int(odd_margin(Int32($0))) }.max()! + 18
+            let minimumScratch = ODDEngine.scratch(block: 256, halo: maxHalo, width: max(w,h), height: min(w,h))
+            guard !log || ODDEngine.canAllocate(w*h*bytesPerPixel + minimumScratch) else {
                 throw ODDEngine.fail("当前可用内存无法容纳原尺寸解码，请稍后再试")
             }
             source = src
@@ -281,7 +297,11 @@ struct ODDEngine {
 
     private static func fullJPEG(_ image: Frame, _ choice: Choice, output: URL? = nil) throws -> Data {
         let w = Int(image.extent.width), h = Int(image.extent.height)
-        let block = ODDSessions.constrained || w > 8192 ? 256 : 512
+        let standard = scratch(block: 512,halo: choice.halo,width: w,height: h)
+        let block = ODDSessions.constrained || w > 8192 || !canAllocate(standard) ? 256 : 512
+        guard canAllocate(scratch(block: block,halo: choice.halo,width: w,height: h)) else {
+            throw fail("可用内存不足以完成原尺寸分块渲染，请稍后再试")
+        }
         let fm = FileManager.default
         let raw = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".rgba")
         let jpg = output ?? fm.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
@@ -430,6 +450,7 @@ struct ODDEngine {
             prior.replaceSubrange(8..<12, with: box)
             var next = empty
             odd_adapt(Int32(style.id), Int32(direction), a, base, previous.meter, goal, prior, &next)
+            guard next.allSatisfy({ $0.isFinite }) else { throw InvalidTrial(kind: label) }
             let choice = Choice(style: style, kind: label, controls: next)
             let v = try measure(tile, tile.printPixels(choice), box)
             return Print(choice: choice, meter: v, loss: assess(a,v,goal))
@@ -596,9 +617,15 @@ struct ODDEngine {
         sample("analysis")
         ODDSessions.mark("template_search", ["templates": "12", "previewPrints": "48", "retainFullCandidates": "0"])
         var matches: [Match] = []
+        var invalidTrials: [Record] = []
         for style in try Self.styles().shuffled() {
-            matches.append(try autoreleasepool { try Self.match(style, tile: tile, a: a, box: box) })
+            do {
+                matches.append(try autoreleasepool { try Self.match(style, tile: tile, a: a, box: box) })
+            } catch let error as InvalidTrial {
+                invalidTrials.append(["template":style.key, "trial":error.kind, "reason":"nonfinite_controls"])
+            }
         }
+        doc["invalidTrials"] = invalidTrials
         matches.sort { $0.order == $1.order ? $0.style.key < $1.style.key : $0.order < $1.order }
         doc["matching"] = matches.map { $0.record }
         sample("template_search")

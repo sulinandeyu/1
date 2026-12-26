@@ -419,6 +419,8 @@ final class CameraViewModel: ObservableObject {
     }
 
     func dismissPreview() {
+        guard !saveState.isSaving else { return }
+        if !backgrounded { cameraManager.startSession() }
         capturedPhoto = nil
         saveState = .idle
         processingState = .idle
@@ -474,6 +476,7 @@ final class CameraViewModel: ObservableObject {
 #else
                 result = try await PhotoLibraryManager.savePhotos(capturedPhoto)
 #endif
+                guard self.capturedPhoto?.id == capturedPhoto.id else { return }
                 errorMessage = nil
                 switch result {
                 case .albumEdit(let hash, let reused):
@@ -500,8 +503,9 @@ final class CameraViewModel: ObservableObject {
                 }
                 await refreshRecoverableOriginals()
             } catch {
+                guard self.capturedPhoto?.id == capturedPhoto.id else { return }
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
-                if self.capturedPhoto?.id == capturedPhoto.id, capturedPhoto.oddEvidence != nil {
+                if capturedPhoto.oddEvidence != nil {
                     self.capturedPhoto = capturedPhoto.attachingSaveEvidence()
                 }
 #endif

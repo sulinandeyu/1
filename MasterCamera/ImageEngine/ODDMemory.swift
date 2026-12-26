@@ -10,6 +10,7 @@ enum ODDSessions {
         let lock = NSLock()
         let root: URL
         var current: Journal?
+        var extras: [String: (UUID, Data)] = [:]
         var transfer: Journal?
         var cancelled = Set<UUID>()
         var pressureUntil: TimeInterval = 0
@@ -29,11 +30,11 @@ enum ODDSessions {
         guard let data = try? Data(contentsOf: pending),
               let doc = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               doc["state"] as? String == "running" else { return }
-        do { try data.write(to: root.appendingPathComponent("interrupted.json"),
-                        options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        // An interrupted task could be system termination, power loss or user exit.
-        // Preserve the raw sample. Do not classify the event as Jetsam here.
-        try FileManager.default.removeItem(at: pending)
+        // Could be system termination, power loss or user exit. Keep the raw sample.
+        do {
+            try data.write(to: root.appendingPathComponent("interrupted.json"),
+                           options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try FileManager.default.removeItem(at: pending)
         } catch { return }
     }
 
@@ -135,6 +136,19 @@ enum ODDSessions {
     static func recent() -> Data? {
         try? Data(contentsOf: shared.root.appendingPathComponent("active.json"))
     }
+    static func extraRecords(for id: UUID) -> [String: Data] {
+        withState { state in state.extras.compactMapValues { $0.0 == id ? $0.1 : nil } }
+    }
+    static func currentZIP() -> Data? {
+        guard let current = withState({ $0.current }), current.source == "odd_zip" else { return nil }
+        current.note("zip_payload_complete")
+        guard let bytes = recent(),
+              let root = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              root["id"] as? String == current.id.uuidString, root["source"] as? String == "odd_zip"
+        else { return nil }
+        return bytes
+    }
+
     static var constrained: Bool {
         withState { $0.pressureUntil > ProcessInfo.processInfo.systemUptime }
     }
@@ -210,6 +224,15 @@ enum ODDSessions {
         defer {
             ODDEngine.clearCaches()
             journal.finish(state)
+            // At most one trace per secondary operation, bound to its own capture.
+            if (source == "preview" || source == "history_compare"), let bytes = recent(),
+               let json = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+               json["id"] as? String == id.uuidString, json["source"] as? String == source,
+               let owner = (source == "preview"
+                    ? UUID(uuidString: (json["details"] as? [String: String])?["captureID"] ?? "")
+                    : Optional(id)) {
+                withState { $0.extras["memory-" + source + ".json"] = (owner,bytes) }
+            }
             withState { s in
                 s.current = nil
                 s.cancelled.remove(id)
