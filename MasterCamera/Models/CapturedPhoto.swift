@@ -6,6 +6,9 @@ struct CapturedPhoto: Identifiable, Equatable, Sendable {
     let originalImageData: Data
     let editedImageData: Data
     let capturedAt: Date
+    // The source is already in Photos. Never treat it as a new shutter capture
+    // (which would stage and save A) or request the historical candidate fan-out.
+    let isAlbumImport: Bool
     let isDiagnosticImport: Bool
     let skinMask: NormalizedPhotoMask?
     let analysis: PhotoAnalysis?
@@ -32,6 +35,8 @@ struct CapturedPhoto: Identifiable, Equatable, Sendable {
         var rejection: String?
         var confirmedEditedSHA256: String?
         var reusedEditedAsset: Bool?
+        var memorySession: Data?
+        var saveSession: Data?
     }
 
     private(set) var oddEvidence: ODDEvidence?
@@ -44,10 +49,40 @@ struct CapturedPhoto: Identifiable, Equatable, Sendable {
             originalImageData: originalImageData,
             editedImageData: jpeg,
             capturedAt: capturedAt,
+            isAlbumImport: isAlbumImport,
             skinMask: skinMask,
             originalRetentionReceipt: originalRetentionReceipt
         )
         result.oddEvidence = evidence
+        return result
+    }
+
+    func attachingRunEvidence() -> CapturedPhoto {
+        guard oddEvidence != nil, let data = ODDSessions.recent(),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["id"] as? String == id.uuidString else { return self }
+        var result = self
+        result.oddEvidence?.memorySession = data
+        return result
+    }
+
+    func recordingAlbumSave(hash: String, reused: Bool) -> CapturedPhoto {
+        guard isAlbumImport, hasCompletedProcessing, oddEvidence != nil else { return self }
+        var result = self
+        result.oddEvidence?.confirmedEditedSHA256 = hash
+        result.oddEvidence?.reusedEditedAsset = reused
+        return result
+    }
+
+    func attachingSaveEvidence() -> CapturedPhoto {
+        guard oddEvidence != nil, let data = ODDSessions.transferRecord(),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["id"] as? String == id.uuidString,
+              json["source"] as? String == (isAlbumImport ? "album_save" : "shutter_save"),
+              (json["details"] as? [String: String])?["transferStage"] == "Photos.addOnly"
+        else { return self }
+        var result = self
+        result.oddEvidence?.saveSession = data
         return result
     }
 
@@ -71,6 +106,7 @@ struct CapturedPhoto: Identifiable, Equatable, Sendable {
         editedImageData: Data? = nil,
         capturedAt: Date,
         isDiagnosticImport: Bool = false,
+        isAlbumImport: Bool = false,
         skinMask: NormalizedPhotoMask? = nil,
         analysis: PhotoAnalysis? = nil,
         problemReport: PhotoProblemReport? = nil,
@@ -91,6 +127,7 @@ struct CapturedPhoto: Identifiable, Equatable, Sendable {
         self.editedImageData = editedImageData ?? Data()
         self.capturedAt = capturedAt
         self.isDiagnosticImport = isDiagnosticImport
+        self.isAlbumImport = isAlbumImport && !isDiagnosticImport
         self.skinMask = skinMask
         self.analysis = analysis
         self.problemReport = problemReport
@@ -141,6 +178,7 @@ struct CapturedPhoto: Identifiable, Equatable, Sendable {
             editedImageData: editedImageData,
             capturedAt: capturedAt,
             isDiagnosticImport: isDiagnosticImport,
+            isAlbumImport: isAlbumImport,
             skinMask: skinMask,
             analysis: analysis,
             problemReport: problemReport,
@@ -168,6 +206,7 @@ struct CapturedPhoto: Identifiable, Equatable, Sendable {
             editedImageData: editedImageData,
             capturedAt: capturedAt,
             isDiagnosticImport: isDiagnosticImport,
+            isAlbumImport: isAlbumImport,
             skinMask: skinMask,
             analysis: analysis,
             problemReport: problemReport,

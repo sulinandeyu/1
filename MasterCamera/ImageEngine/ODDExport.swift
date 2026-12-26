@@ -1,7 +1,7 @@
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
 import Foundation
 
-/// Normal shutter only. Never invokes the historical engine or a Photos API.
+/// Normal shutter and album results. Never invokes the historical engine or a Photos API.
 enum ODDExport {
     /// Captured only after the user asks for the historical B in the preview.
     /// Keep the JPEG and its binding, not the entire legacy pipeline in memory.
@@ -27,7 +27,7 @@ enum ODDExport {
 
         var errorDescription: String? {
             switch self {
-            case .mismatch: return "本次快门、原图、ODD 渲染记录或保存回执不一致，已停止导出。"
+            case .mismatch: return "本次处理、原图、ODD 渲染记录或保存回执不一致，已停止导出。"
             case .incompleteReplay: return "ODD 候选或蒙版重放不完整，可选择仅导出数据。"
             }
         }
@@ -67,6 +67,8 @@ enum ODDExport {
         }
 
         var files = ["record.json": evidence.record, "trace.txt": Data(evidence.trace.utf8)]
+        files["memory-session.json"] = evidence.memorySession
+        files["memory-save.json"] = evidence.saveSession
         var images: [[String: Any]] = []
         func addImage(_ name: String, _ bytes: Data, _ provenance: String, _ hash: String) {
             var info = DiagnosticBundleExporter.oddImageIdentity(bytes)
@@ -78,9 +80,11 @@ enum ODDExport {
             images.append(info)
             if includePhotos { files[name] = bytes }
         }
-        addImage("A.\(DiagnosticBundleExporter.imageFileExtension(source))", source, "shutter", originalHash)
+        addImage("A.\(DiagnosticBundleExporter.imageFileExtension(source))", source, photo.isAlbumImport ? "photos_picker" : "shutter", originalHash)
         var manifest = DiagnosticBundleExporter().oddEnvironment()
-        manifest["schema"] = "PT021.ODD.shutter.v1"
+        manifest["schema"] = photo.isAlbumImport ? "PT022.ODD.album.v1" : "PT021.ODD.shutter.v1"
+        manifest["source"] = photo.isAlbumImport ? "album" : "shutter"
+        manifest["timeSource"] = photo.isAlbumImport ? "import" : "shutter"
         manifest["captureID"] = photo.id.uuidString
         manifest["capturedAt"] = ISO8601DateFormatter().string(from: photo.capturedAt)
         manifest["sourceSHA256"] = originalHash
@@ -100,6 +104,9 @@ enum ODDExport {
             addImage("B_history.jpg", historical.jpeg, "separate_user_requested_B_from_A", sha(historical.jpeg))
             manifest["historicalB"] = "comparison_only_not_an_ODD_input"
         }
+        let replayDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ODDReplay-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: replayDirectory) }
         if let rejection = evidence.rejection {
             guard photo.editedImageData.isEmpty, record["finalSHA256"] as? String == nil,
                   evidence.confirmedEditedSHA256 == nil else { throw ExportError.mismatch }
@@ -114,7 +121,9 @@ enum ODDExport {
             manifest["renderStatus"] = "rendered"
             manifest["finalSHA256"] = finalHash
             if let saved = evidence.confirmedEditedSHA256 {
-                guard saved == finalHash, photo.originalRetentionReceipt?.isCommittedToPhotoLibrary == true
+                guard saved == finalHash, photo.isAlbumImport
+                        ? photo.originalRetentionReceipt == nil
+                        : photo.originalRetentionReceipt?.isCommittedToPhotoLibrary == true
                 else { throw ExportError.mismatch }
                 manifest["finalCommitConfirmed"] = true
                 manifest["confirmedPhotosPayloadSHA256"] = saved
@@ -123,8 +132,16 @@ enum ODDExport {
             // FINAL is always the shutter JPEG, including when replay differs.
             addImage("FINAL.jpg", final, "preview_and_save_payload", finalHash)
             if includePhotos {
-                let replay = try ODDEngine.replay(original: source, record: evidence.record)
-                let candidates: Set<String> = ["C.jpg", "D.jpg", "E.jpg"]
+                try ODDSessions.check()
+                try FileManager.default.createDirectory(
+                    at: replayDirectory, withIntermediateDirectories: false,
+                    attributes: [.protectionKey: FileProtectionType.completeUnlessOpen]
+                )
+                ODDSessions.mark("replay_from_A")
+                let replay = try ODDEngine.replay(
+                    original: source, record: evidence.record, directory: replayDirectory
+                )
+                let candidates: Set<String> = ["C.jpg", "D.jpg", "D-alt.jpg", "E.jpg"]
                 guard candidates.isSubset(of: replay.keys) else { throw ExportError.incompleteReplay }
                 for name in replay.keys.sorted() {
                     let isMask = name.hasPrefix("masks/") && name.hasSuffix(".png")
@@ -144,8 +161,16 @@ enum ODDExport {
             at: directory, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete]
         )
         let url = directory.appendingPathComponent("XiaoSu_ODD_\(photo.id.uuidString).zip")
-        try DiagnosticBundleExporter.writeODDZip(files, to: url)
-        return url
+        do {
+            try ODDSessions.check()
+            ODDSessions.mark("zip_stream", ["files": String(files.count)])
+            try DiagnosticBundleExporter.writeODDZip(files, to: url)
+            try ODDSessions.check()
+            return url
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
     }
 
     private static func status(_ state: SaveState) -> String {

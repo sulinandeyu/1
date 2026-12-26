@@ -2,6 +2,8 @@
 import Foundation
 import CoreGraphics
 import CoreImage
+import Darwin
+import os
 import CryptoKit
 import ImageIO
 import UniformTypeIdentifiers
@@ -91,17 +93,6 @@ struct ODDEngine {
             else { throw ODDEngine.fail("无法构造 RGB 图像") }
             return image
         }
-        func jpeg() throws -> Data {
-            let data = NSMutableData()
-            guard let dst = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)
-            else { throw ODDEngine.fail("JPEG 编码器不可用") }
-            let properties: [CFString: Any] = [
-                kCGImageDestinationLossyCompressionQuality: 0.98, kCGImagePropertyOrientation: 1
-            ]
-            CGImageDestinationAddImage(dst, try cgImage(), properties as CFDictionary)
-            guard CGImageDestinationFinalize(dst) else { throw ODDEngine.fail("JPEG 编码失败") }
-            return data as Data
-        }
     }
 
     // CI coordinates increase upwards. Converting a cropped CGImage into a
@@ -143,35 +134,193 @@ struct ODDEngine {
         var halo: Int { Int(odd_margin(Int32(style.id))) + (controls[12] == 0 ? 0 : 18) }
     }
 
-    private static func printArea(_ image: CIImage, _ region: CGRect, _ choice: Choice) throws -> Raster {
+#if DEBUG
+    // Instrument the actual decoder and tile kernel, including halo and global mask coordinates.
+    static func verificationPixels(_ bytes: Data, style: Style, controls: [Float], block: Int) throws -> Data {
+        let frame = try Frame(bytes)
+        let c = Choice(style: style, kind: "test", controls: controls)
+        return try printArea(frame, frame.extent, c, block: block).data
+    }
+#endif
+    static func clearCaches() { context.clearCaches() }
+
+    // PT022-MEM. A single ImageIO decode. Crop *before* creating a CI image so
+    // no full-frame GPU texture, including for panoramas, enters the context.
+    private final class Frame {
+        let source: CGImageSource
+        let orientation: Int32
+        let extent: CGRect
+        let dimensions: CGSize
+        let depth: Int
+        var full: CGImage?
+
+        init(_ bytes: Data, log: Bool = true) throws {
+            let options = [kCGImageSourceShouldCache: false] as CFDictionary
+            guard let src = CGImageSourceCreateWithData(bytes as CFData, options),
+                  let type = CGImageSourceGetType(src) as String?,
+                  let uti = UTType(type), uti.conforms(to: .image),
+                  !uti.conforms(to: .rawImage),
+                  let meta = CGImageSourceCopyPropertiesAtIndex(src, 0, options) as? [CFString: Any],
+                  let w = meta[kCGImagePropertyPixelWidth] as? Int,
+                  let h = meta[kCGImagePropertyPixelHeight] as? Int,
+                  w > 0, h > 0, w <= 65500, h <= 65500, w*h <= Int(Int32.max)/4
+            else { throw ODDEngine.fail("照片格式或尺寸不支持，请选择 HEIC、JPEG 或 PNG 的已显影照片") }
+            let budget = os_proc_available_memory()
+            let bytesPerPixel = (meta[kCGImagePropertyDepth] as? Int ?? 8) > 8 ? 8 : 4
+            guard !log || budget == 0 || w*h*bytesPerPixel < Int(clamping: budget) else {
+                throw ODDEngine.fail("当前可用内存无法容纳原尺寸解码，请稍后再试")
+            }
+            source = src
+            let value = (meta[kCGImagePropertyOrientation] as? NSNumber)?.int32Value ?? 1
+            guard (1...8).contains(value) else { throw ODDEngine.fail("照片方向无效") }
+            orientation = value
+            dimensions = CGSize(width: w, height: h)
+            depth = meta[kCGImagePropertyDepth] as? Int ?? 8
+            extent = CGRect(x: 0, y: 0, width: value > 4 ? h : w, height: value > 4 ? w : h)
+            if log {
+                ODDSessions.mark("metadata", ["width": "\(w)", "height": "\(h)", "orientation": "\(value)",
+                    "bytes": "\(bytes.count)", "type": type, "depth": "\(depth)",
+                    "profile": meta[kCGImagePropertyProfileName] as? String ?? "unspecified",
+                    "output": "SDR sRGB JPEG 0.98 upright"])
+            }
+        }
+
+        func thumbnail() throws -> CIImage {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 448,
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            else { throw ODDEngine.fail("无法读取照片预览") }
+            let ratio = min(1, 224/max(extent.width, extent.height))
+            let w = max(1,Int(extent.width*ratio)), h = max(1,Int(extent.height*ratio))
+            let sx = CGFloat(w)/CGFloat(image.width), sy = CGFloat(h)/CGFloat(image.height)
+            return CIImage(cgImage: image).clampedToExtent().applyingFilter("CILanczosScaleTransform",
+                parameters: [kCIInputScaleKey: sy, kCIInputAspectRatioKey: sx/sy])
+                .cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+
+        func decode() throws {
+            try ODDSessions.check()
+            if full != nil { return }
+            ODDSessions.mark("imageio_decode")
+            let opts = [kCGImageSourceShouldCacheImmediately: true, kCGImageSourceShouldCache: true] as CFDictionary
+            guard let decoded = CGImageSourceCreateImageAtIndex(source, 0, opts),
+                  decoded.width == Int(dimensions.width), decoded.height == Int(dimensions.height),
+                  CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
+            else { throw ODDEngine.fail("无法完整解码原图") }
+            full = decoded
+            ODDSessions.mark("decoded", ["bitmap": "\(decoded.bytesPerRow)x\(decoded.height)",
+                "decodedBPC": "\(decoded.bitsPerComponent)", "decodedSpace": decoded.colorSpace?.name as String? ?? "unknown"])
+        }
+        func tile(_ upright: CGRect) throws -> Tile {
+            try decode()
+            let x = upright.minX, y = upright.minY, w = upright.width, h = upright.height
+            let r = dimensions.width, b = dimensions.height
+            let rect: CGRect
+            switch orientation {
+            case 2: rect = CGRect(x: r-x-w, y: y, width: w, height: h)
+            case 3: rect = CGRect(x: r-x-w, y: b-y-h, width: w, height: h)
+            case 4: rect = CGRect(x: x, y: b-y-h, width: w, height: h)
+            case 5: rect = CGRect(x: y, y: x, width: h, height: w)
+            case 6: rect = CGRect(x: y, y: b-x-w, width: h, height: w)
+            case 7: rect = CGRect(x: r-y-h, y: b-x-w, width: h, height: w)
+            case 8: rect = CGRect(x: r-y-h, y: x, width: h, height: w)
+            default: rect = upright
+            }
+            guard let cg = full?.cropping(to: rect) else { throw ODDEngine.fail("无法读取原图区域") }
+            let image = CIImage(cgImage: cg).oriented(forExifOrientation: orientation)
+            let local = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
+            guard local.extent.size == upright.size else { throw ODDEngine.fail("分块旋转失败") }
+            return try Tile(local, local.extent)
+        }
+    }
+
+    // Reuse a single band, including at the bottom edge. Never write through a
+    // sparse mmap (out-of-disk SIGBUS). Each write can fail with a normal error.
+    private static func bands(_ image: Frame, _ region: CGRect, _ choice: Choice,
+                              block: Int, consume: (Data) throws -> Void) throws {
         let w = Int(region.width), h = Int(region.height)
-        var data = Data(count: w * h * 4)
         let pad = CGFloat(choice.halo)
-        try data.withUnsafeMutableBytes { (target: UnsafeMutableRawBufferPointer) in
-            for y in stride(from: 0, to: h, by: 640) {
-                for x in stride(from: 0, to: w, by: 640) {
+        var band = Data(count: min(block,h)*w*4)
+        for y in stride(from: 0, to: h, by: block) {
+            let height = min(block, h-y)
+            if band.count != w*height*4 { band.count = w*height*4 }
+            try band.withUnsafeMutableBytes { (target: UnsafeMutableRawBufferPointer) in
+                for x in stride(from: 0, to: w, by: block) {
+                    try ODDSessions.check()
                     try autoreleasepool {
-                        let core = CGRect(x: Int(region.minX) + x, y: Int(region.minY) + y,
-                                          width: min(640, w - x), height: min(640, h - y))
+                        let core = CGRect(x: Int(region.minX)+x, y: Int(region.minY)+y,
+                                          width: min(block,w-x), height: height)
                         let outer = core.insetBy(dx: -pad, dy: -pad).intersection(image.extent)
-                        let tile = try Tile(image, outer)
-                        let pixels = try tile.printPixels(choice)
-                        let left = Int(core.minX - outer.minX), top = Int(core.minY - outer.minY)
+                        let tile = try image.tile(outer)
+                        let pixels = try choice.style.apply(tile.bytes, width: Int(outer.width), height: Int(outer.height),
+                            x: Int(outer.minX), y: Int(outer.minY), canvas: image.extent.size, parameters: choice.controls)
+                        let left = Int(core.minX-outer.minX), top = Int(core.minY-outer.minY)
                         pixels.withUnsafeBytes { src in
-                            for row in 0..<Int(core.height) {
-                                let offset = ((top + row) * Int(outer.width) + left) * 4
-                                let dst = ((y + row) * w + x) * 4
-                                target.baseAddress!.advanced(by: dst).copyMemory(
-                                    from: src.baseAddress!.advanced(by: offset), byteCount: Int(core.width) * 4)
+                            for row in 0..<height {
+                                let offset = ((top+row)*Int(outer.width)+left)*4
+                                target.baseAddress!.advanced(by: (row*w+x)*4).copyMemory(
+                                    from: src.baseAddress!.advanced(by: offset), byteCount: Int(core.width)*4)
                             }
                         }
                     }
                 }
             }
+            try autoreleasepool { try consume(band) }
         }
-        return Raster(w: w, h: h, data: data)
     }
 
+    private static func printArea(_ image: Frame, _ region: CGRect, _ choice: Choice, block: Int = 512) throws -> Raster {
+        var data = Data()
+        try bands(image, region, choice, block: block) { data.append($0) }
+        return Raster(w: Int(region.width), h: Int(region.height), data: data)
+    }
+
+    private static func fullJPEG(_ image: Frame, _ choice: Choice, output: URL? = nil) throws -> Data {
+        let w = Int(image.extent.width), h = Int(image.extent.height)
+        let block = ODDSessions.constrained || w > 8192 ? 256 : 512
+        let fm = FileManager.default
+        let raw = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".rgba")
+        let jpg = output ?? fm.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+        let attr: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        guard fm.createFile(atPath: raw.path, contents: nil, attributes: attr) else { throw fail("临时空间不足") }
+        defer { if fm.fileExists(atPath: raw.path) { try? fm.removeItem(at: raw) } }
+        let handle = try FileHandle(forWritingTo: raw)
+        // Unlinked scratch file is reclaimed even when the process is killed.
+        let reader = try FileHandle(forReadingFrom: raw)
+        try fm.removeItem(at: raw)
+        ODDSessions.mark("tiled_print", ["candidate": choice.kind, "block": "\(block)", "halo": "\(choice.halo)",
+            "buffer": "\(w)x\(min(block,h))x4", "diskBytes": "\(w*h*4)"])
+        try bands(image, image.extent, choice, block: block) { try handle.write(contentsOf: $0) }
+        try handle.close()
+        try ODDSessions.check()
+        ODDSessions.mark("encode_jpeg")
+        guard fm.createFile(atPath: jpg.path, contents: nil, attributes: attr) else { throw fail("无法写入成片") }
+        defer { if output == nil { try? fm.removeItem(at: jpg) } }
+        try autoreleasepool {
+            let length = w*h*4
+            guard let p = mmap(nil, length, PROT_READ, MAP_PRIVATE, reader.fileDescriptor, 0), p != MAP_FAILED
+            else { throw fail("无法映射分块结果") }
+            guard let provider = CGDataProvider(dataInfo: nil, data: p, size: length, releaseData: { _, bytes, size in
+                munmap(UnsafeMutableRawPointer(mutating: bytes), size)
+            }) else { munmap(p, length); throw fail("无法建立只读像素源") }
+            guard let cg = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w*4,
+                space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+                  let writer = CGImageDestinationCreateWithURL(jpg as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
+            else { throw fail("JPEG 编码器不可用") }
+            let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.98, kCGImagePropertyOrientation: 1]
+            CGImageDestinationAddImage(writer, cg, options as CFDictionary)
+            guard CGImageDestinationFinalize(writer) else { throw fail("JPEG 编码失败") }
+        }
+        try reader.close()
+        let data = try Data(contentsOf: jpg, options: .alwaysMapped)
+        ODDSessions.mark("encoded", ["jpegBytes": "\(data.count)"])
+        return data
+    }
     private static func sites(_ tile: Tile, canvas: CGSize, excluding focus: CGRect) -> [CGRect] {
         let w = Int(tile.rect.width), h = Int(tile.rect.height)
         guard w > 2, h > 2 else { return [] }
@@ -215,19 +364,6 @@ struct ODDEngine {
         else { throw fail("缺少模板执行合同") }
         return try Data(contentsOf: url)
     }
-    private static func oriented(_ data: Data) throws -> CIImage {
-        guard let source = CIImage(data: data, options: [.applyOrientationProperty: true]),
-              source.extent.width > 0, source.extent.height > 0, !source.extent.isInfinite
-        else { throw fail("照片解码失败") }
-        return source.transformed(by: CGAffineTransform(translationX: -source.extent.minX, y: -source.extent.minY))
-    }
-    private static func thumbnail(_ image: CIImage) -> CIImage {
-        let scale = min(1, 224 / max(image.extent.width, image.extent.height))
-        let w = max(1, Int(image.extent.width*scale)), h = max(1, Int(image.extent.height*scale))
-        return image.clampedToExtent().applyingFilter("CILanczosScaleTransform",
-            parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
-            .cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
-    }
     private static func measure(_ tile: Tile, _ bytes: [UInt8]?, _ box: [Float]) throws -> [Float] {
         try measureRGBA(tile.bytes, bytes, Int(tile.rect.width), Int(tile.rect.height), box)
     }
@@ -267,36 +403,49 @@ struct ODDEngine {
         let style: Style
         let goal: [Float]
         let candidates: [Print]
+        let directions: [Print]
+        let branch: Int
         var order: Float {
             candidates.filter { $0.loss[7] == 0 }.map { $0.loss[8] }.min() ?? .infinity
         }
         var record: Record {
-            ["template": style.key, "goal": goal, "prints": candidates.map { $0.record }]
+            ["template": style.key, "goal": goal, "prints": candidates.map { $0.record },
+             "directions": directions.map { $0.record }, "directionSelected": branch]
         }
     }
 
-    // All three prints start at the same scene samples. No JPEG is fed back as input.
+    // PT022-INTENT. Render both measured directions against the same A. D is
+    // the eligible direction with smaller expression residual. E is a new
+    // exposure of A using D measurements, never a re-edit of D's pixels.
     private static func match(_ style: Style, tile: Tile, a: [Float], box: [Float]) throws -> Match {
+        let empty = [Float](repeating: 0, count: 64)
+        let c = Choice(style: style, kind: "C", controls: empty)
+        let base = try measure(tile, tile.printPixels(c), box)
         var goal = [Float](repeating: 0, count: 12)
-        var p = [Float](repeating: 0, count: 52)
-        var prints: [Print] = []
-        for kind in ["C", "D", "E"] {
-            if let base = prints.first, let previous = prints.last {
-                var next = p
-                odd_step(a, base.meter, previous.meter, goal, p, &next)
-                p = next
-            }
-            let choice = Choice(style: style, kind: kind, controls: p)
+        odd_target(a, base, &goal)
+        let direct = Print(choice: c, meter: base, loss: assess(a, base, goal))
+        func trial(_ direction: Int, _ previous: Print, _ label: String) throws -> Print {
+            try ODDSessions.check()
+            var prior = previous.choice.controls
+            prior.replaceSubrange(8..<12, with: box)
+            var next = empty
+            odd_adapt(Int32(style.id), Int32(direction), a, base, previous.meter, goal, prior, &next)
+            let choice = Choice(style: style, kind: label, controls: next)
             let v = try measure(tile, tile.printPixels(choice), box)
-            if kind == "C" {
-                odd_target(a, v, &goal)
-                p.replaceSubrange(8..<12, with: box)
-            }
-            prints.append(Print(choice: choice, meter: v, loss: assess(a, v, goal)))
+            return Print(choice: choice, meter: v, loss: assess(a,v,goal))
         }
-        return Match(style: style, goal: goal, candidates: prints)
+        let branches = try [trial(0, direct, "D0"), trial(1, direct, "D1")]
+        let x = branches[0].loss, y = branches[1].loss
+        let index = (x[7] == 0) != (y[7] == 0) ? (x[7] == 0 ? 0 : 1) : (x[8] <= y[8] ? 0 : 1)
+        let selected = branches[index]
+        let d = Print(choice: Choice(style: style, kind: "D", controls: selected.choice.controls),
+                      meter: selected.meter, loss: selected.loss)
+        let e = try trial(index, d, "E")
+        let other = branches[1-index]
+        let alt = Print(choice: Choice(style: style, kind: "D-alt", controls: other.choice.controls),
+                        meter: other.meter, loss: other.loss)
+        return Match(style: style, goal: goal, candidates: [direct,d,e,alt], directions: branches, branch: index)
     }
-
     private static func maskPNG(_ bytes: Data, w: Int, h: Int) throws -> Data {
         let out = NSMutableData()
         guard let provider = CGDataProvider(data: bytes as CFData),
@@ -318,8 +467,10 @@ struct ODDEngine {
         var planes = [UInt8](repeating: 0, count: w*h*40)
         var pixels = [UInt8](repeating: 0, count: w*h*4)
         let style = choice.style
-        guard choice.controls.count == 52,
-              odd_trace(Int32(style.id), style.table, Int32(style.table.count), choice.controls, 52,
+        var labels = labels
+        if choice.controls[58] == 1, labels.count > 2 { labels.swapAt(1,2) }
+        guard choice.controls.count == 64,
+              odd_trace(Int32(style.id), style.table, Int32(style.table.count), choice.controls, 64,
                         tile.bytes, &pixels, Int32(w), Int32(h), 0, 0, Int32(w), Int32(h), &rows, &planes) == 1,
               labels.count == Int(rows[0]), labels.count < 40 else { throw fail("执行顺序与模板不符") }
         var stages: [Record] = []
@@ -338,7 +489,7 @@ struct ODDEngine {
         return ["stages": stages, "previewRGBASHA256": digest(Data(pixels))]
     }
 
-    static func replay(original: Data, record: Data) throws -> [String: Data] {
+    static func replay(original: Data, record: Data, directory: URL? = nil) throws -> [String: Data] {
         let catalog = try resource("catalog")
         guard let root = try JSONSerialization.jsonObject(with: record) as? Record,
               root["sourceSHA256"] as? String == digest(original),
@@ -349,20 +500,21 @@ struct ODDEngine {
               let labels = root["sequence"] as? [String],
               let probes = root["probes"] as? [String: Record]
         else { throw fail("重放来源不一致") }
-        let image = try oriented(original)
-        let preview = thumbnail(image)
+        let image = try Frame(original)
+        let preview = try image.thumbnail()
         let tile = try Tile(preview, preview.extent)
         var masks: [String: Data]? = [:]
         var files: [String: Data] = [:]
-        for k in ["C", "D", "E"] {
-            guard let parameters = controls[k]?.map({ $0.floatValue }), parameters.count == 52 else {
+        for k in ["C", "D", "E", "D-alt"] {
+            guard let parameters = controls[k]?.map({ $0.floatValue }), parameters.count == 64 else {
                 throw fail("候选配方缺失")
             }
             let choice = Choice(style: style, kind: k, controls: parameters)
             let check = try probe(tile, choice, labels: labels, masks: &masks)
             guard check["previewRGBASHA256"] as? String == probes[k]?["previewRGBASHA256"] as? String
             else { throw fail("重放与快门预览不一致") }
-            files[k + ".jpg"] = try autoreleasepool { try printArea(image, image.extent, choice).jpeg() }
+            let name = k + ".jpg"
+            files[name] = try autoreleasepool { try fullJPEG(image, choice, output: directory?.appendingPathComponent(name)) }
         }
         for (key, data) in masks ?? [:] { files[key] = data }
         return files
@@ -371,9 +523,8 @@ struct ODDEngine {
     private struct Review {
         let item: Print
         let crop: Raster
-        let detailLoss: Float
         let opinions: [Float]
-        var residual: Float { item.loss[8] + detailLoss }
+        var residual: Float { item.loss[8] }
         // Prefer a lower measured residual. Vision contributes only among
         // technically eligible candidates, never rescues a detected technical fault.
         var order: Float {
@@ -403,11 +554,13 @@ struct ODDEngine {
             }
         }
         sample("start")
-        let image = try Self.oriented(original)
-        let preview = Self.thumbnail(image)
+        let image = try Frame(original)
+        ODDSessions.mark("thumbnail")
+        let preview = try image.thumbnail()
         let tile = try Tile(preview, preview.extent)
         guard let view = Self.context.createCGImage(preview, from: preview.extent, format: .RGBA8, colorSpace: Self.space)
         else { throw Self.fail("预览解码失败") }
+        ODDSessions.mark("vision", ["view": "\(view.width)x\(view.height)"])
         let focus = ODDVision.focus(view)
         let empty = [Float](repeating: 0, count: 4)
         let box: [Float] = focus.map { [Float($0.minX), Float($0.minY), Float($0.width), Float($0.height)] } ?? empty
@@ -417,7 +570,7 @@ struct ODDEngine {
         let y = min(max(0,(focus?.midY ?? 0.5)*size.height-side/2),size.height-side)
         let roi = CGRect(x: floor(x), y: floor(y), width: side, height: side)
         let areas = [roi] + Self.sites(tile, canvas: size, excluding: roi)
-        let patches = try areas.map { try Tile(image, $0) }
+        let patches = try areas.map { area in try autoreleasepool { try image.tile(area) } }
         let originals = try patches.map { try Self.measure($0,nil,empty) }
         let a = try Self.measure(tile,nil,box)
         let catalog = try Self.resource("catalog")
@@ -425,13 +578,13 @@ struct ODDEngine {
               let keys = try JSONSerialization.jsonObject(with: Self.resource("controls")) as? Record,
               let steps = keys["stages"] as? [[String]], steps.count == 12, recipes.count == 12
         else { throw Self.fail("模板执行合同损坏") }
-        var log = ["PT021 · C 直出 · D 分区求解 · E 从 A 重算",
+        var log = ["PT022 · C 直出 · D 分区双向试印 · E 从 A 重算",
                    "原生纹理选区 \(areas) · Vision \(String(describing: focus))"]
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE
-        log.append("PT021_INTERNAL_ODD")
+        log.append("PT022_INTERNAL_ODD")
 #endif
         var doc: Record = [
-            "engine": "PT021.1", "sourceSHA256": Self.digest(original), "input": "upright A only",
+            "engine": "PT022.1", "sourceSHA256": Self.digest(original), "input": "upright A only",
             "domain": "extended encoded sRGB / D65 Lab, linear EV, sRGB JPEG",
             "size": [Int(size.width), Int(size.height)], "previewSize": [view.width,view.height],
             "catalogSHA256": Self.digest(catalog), "contract": keys, "templates": recipes,
@@ -441,6 +594,7 @@ struct ODDEngine {
             "nativeOriginals": originals
         ]
         sample("analysis")
+        ODDSessions.mark("template_search", ["templates": "12", "previewPrints": "48", "retainFullCandidates": "0"])
         var matches: [Match] = []
         for style in try Self.styles().shuffled() {
             matches.append(try autoreleasepool { try Self.match(style, tile: tile, a: a, box: box) })
@@ -448,6 +602,7 @@ struct ODDEngine {
         matches.sort { $0.order == $1.order ? $0.style.key < $1.style.key : $0.order < $1.order }
         doc["matching"] = matches.map { $0.record }
         sample("template_search")
+        ODDSessions.mark("native_review", ["patches": String(areas.count)])
         var attempts: [Record] = []
         func record() throws -> Data {
             doc["elapsedMS"] = ms()
@@ -487,10 +642,11 @@ struct ODDEngine {
                     attempts.append(report)
                     continue
                 }
-                let opinion = try Self.opinions(choice, tile: tile, crop: crop)
+                let opinion = try autoreleasepool { try Self.opinions(choice, tile: tile, crop: crop) }
+                report["nativeDetailLoss"] = damage/Float(areas.count)
                 report["vision"] = opinion
                 attempts.append(report)
-                reviews.append(Review(item: print, crop: crop, detailLoss: damage/Float(areas.count), opinions: opinion))
+                reviews.append(Review(item: print, crop: crop, opinions: opinion))
             }
             let order = Self.rank(reviews)
             guard let first = order.first else {
@@ -499,7 +655,7 @@ struct ODDEngine {
             }
             let rerun: [Review] = try order.prefix(2).reversed().map { r in
                 let next = try Self.opinions(r.item.choice, tile: tile, crop: r.crop)
-                return Review(item: r.item, crop: r.crop, detailLoss: r.detailLoss, opinions: next)
+                return Review(item: r.item, crop: r.crop, opinions: next)
             }
             let names = order.map { $0.item.choice.kind }
             let repeated = Self.rank(rerun).map { $0.item.choice.kind }
@@ -514,14 +670,13 @@ struct ODDEngine {
             sample("native_review")
             for review in order {
                 let choice = review.item.choice
-                let jpeg: Data = try autoreleasepool {
-                    let frame = try Self.printArea(image, image.extent, choice)
-                    sample("full_rgba")
-                    return try frame.jpeg()
-                }
-                let decoded = try Self.oriented(jpeg)
+                let jpeg = try autoreleasepool { try Self.fullJPEG(image, choice) }
+                sample("jpeg")
+                ODDSessions.mark("verify_encoded")
+                let decoded = try Frame(jpeg, log: false)
                 guard decoded.extent.size == size else { throw Self.fail("成片尺寸不符") }
-                let small = Self.thumbnail(decoded)
+                let small = try decoded.thumbnail()
+                guard small.extent.size == preview.extent.size else { throw Self.fail("成片缩略图尺寸不符") }
                 let result = try Tile(small, small.extent)
                 let actual = result.bytes.map { UInt8(clamping: Int(($0*255).rounded())) }
                 let values = try Self.measure(tile, actual, box)
@@ -547,7 +702,8 @@ struct ODDEngine {
                 }
                 doc["template"] = match.style.key
                 doc["templateRecipe"] = recipes[i]
-                doc["sequence"] = steps[i]
+                doc["sequence"] = steps[i] // base order, actual order per print in probes
+                doc["directionSelected"] = match.branch
                 doc["goal"] = match.goal
                 doc["replay"] = controls
                 doc["probes"] = probes
@@ -557,6 +713,7 @@ struct ODDEngine {
                 log.append("Film simulations from GlassMeter by Glass Works (glass-works.ai) · CC BY 4.0 · 33³ Float32")
                 log.append("https://github.com/TrondW/glassmeter-film-looks · https://creativecommons.org/licenses/by/4.0/")
                 log.append("成片 SHA256 " + hash)
+                ODDSessions.mark("selected", ["template": choice.style.key, "selected": choice.kind])
                 sample("accepted")
                 return ODDResult(jpeg: jpeg, name: choice.name, trace: log.joined(separator: "\n"), record: try record())
             }

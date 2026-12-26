@@ -73,4 +73,24 @@ jobs:
             GIT_COMMIT_SHA="$GITHUB_SHA" \
             SWIFT_ACTIVE_COMPILATION_CONDITIONS="XIAOSU_INTERNAL_CAPTURE_EVIDENCE" \
             CODE_SIGNING_ALLOWED=NO
-
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json, os
+          for target in ("release-production", "release-internal-evidence"):
+              app = Path(os.environ["RUNNER_TEMP"]) / target / "Build/Products/Release-iphonesimulator/MasterCamera.app"
+              internal = b"PT022_INTERNAL_ODD" in (app / "MasterCamera").read_bytes()
+              if internal != (target == "release-internal-evidence"):
+                  raise SystemExit("Unexpected ODD Release boundary: " + target)
+              if list(app.glob("Chart*.heic")):
+                  raise SystemExit("Unexpected test fixture in release product")
+              print("PT022_BINARY", target, "internal ODD", internal)
+              if internal:
+                  base = app / "ODDResources"
+                  catalog = json.loads((base / "catalog.json").read_bytes())
+                  controls = json.loads((base / "controls.json").read_bytes())
+                  if len(catalog)!=12 or len(controls["parameters"])!=64:
+                      raise SystemExit("Bad ODD catalog")
+                  for row in catalog:
+                      if row.get("film") and hashlib.sha256((base / (row["film"] + ".bin")).read_bytes()).hexdigest()!=row["sha256"]:
+                          raise SystemExit("Bad ODD LUT")
+          PY

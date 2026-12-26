@@ -1591,13 +1591,19 @@ extension CoreImageRendererHostedTests {
                 let evidence = try XCTUnwrap(photo.oddEvidence)
                 let record = try XCTUnwrap(JSONSerialization.jsonObject(with: evidence.record) as? [String: Any])
                 let keys = try XCTUnwrap(record["replay"] as? [String: [NSNumber]])
-                XCTAssertEqual(Set(keys.keys), ["C", "D", "E"])
-                for params in keys.values { XCTAssertEqual(params.count, 52) }
+                XCTAssertEqual(Set(keys.keys), ["C", "D", "E", "D-alt"])
+                for params in keys.values { XCTAssertEqual(params.count, 64) }
                 let matches = try XCTUnwrap(record["matching"] as? [[String: Any]])
                 XCTAssertEqual(matches.count, 12)
                 for row in matches {
                     let proofs = try XCTUnwrap(row["prints"] as? [[String: Any]])
-                    XCTAssertEqual(proofs.count, 3)
+                    XCTAssertEqual(proofs.count, 4)
+                    let branches = try XCTUnwrap(row["directions"] as? [[String: Any]])
+                    XCTAssertEqual(branches.count, 2)
+                    for entry in branches {
+                        XCTAssertEqual((entry["parameters"] as? [NSNumber])?.count, 64)
+                        XCTAssertEqual((entry["measurement"] as? [NSNumber])?.count, 96)
+                    }
                     for proof in proofs {
                         XCTAssertEqual((proof["measurement"] as? [NSNumber])?.count, 96)
                     }
@@ -1661,7 +1667,7 @@ extension CoreImageRendererHostedTests {
         XCTAssertEqual(confirmed["sourceSHA256"] as? String, DiagnosticBundleExporter.sourceSHA256(bytes))
         XCTAssertEqual(confirmed["confirmedPhotosPayloadSHA256"] as? String,
                        DiagnosticBundleExporter.sourceSHA256(preview.editedImageData))
-        for key in ["C.jpg", "D.jpg", "E.jpg"] {
+        for key in ["C.jpg", "D.jpg", "E.jpg", "D-alt.jpg"] {
             let image = try imageProperties(XCTUnwrap(files[key]))
             XCTAssertEqual(image[kCGImagePropertyPixelWidth] as? Int, 752)
             XCTAssertEqual(image[kCGImagePropertyPixelHeight] as? Int, 504)
@@ -1692,6 +1698,170 @@ extension CoreImageRendererHostedTests {
         XCTAssertEqual(manifest["renderStatus"] as? String, "failed_original_only")
         XCTAssertNil(manifest["finalSHA256"])
         XCTAssertThrowsError(try oddFiles(capture, .idle, photos: false))
+    }
+}
+#endif
+
+#if DEBUG
+extension CoreImageRendererHostedTests {
+    private func trace22(_ label: String) throws {
+        let bytes = try XCTUnwrap(ODDSessions.recent())
+        let doc = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        XCTAssertEqual(doc["state"] as? String, "completed")
+        let rows = try XCTUnwrap(doc["stages"] as? [[String: Any]])
+        if label != "legacy" {
+            XCTAssertFalse(rows.contains { ($0["stage"] as? String)?.hasPrefix("legacy_") == true })
+            XCTAssertTrue(rows.contains { ($0["stage"] as? String) == "tiled_print" })
+        }
+        // One line per stage so runner log line limits don't truncate a session.
+        for row in rows {
+            let data = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
+            print("PT022_STAGE", label, String(decoding: data, as: UTF8.self))
+        }
+        print("PT022_PEAK", label, doc["peakBytes"] ?? -1, doc["elapsedMS"] ?? -1, doc["samples"] ?? -1)
+    }
+
+    private func import22(_ data: Data, _ w: Int, _ h: Int, _ label: String) throws {
+        let id = UUID()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(id.uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try data.write(to: url)
+        try autoreleasepool {
+            let output = try PhotoProcessingPipeline.processAlbumFile(url, id: id)
+            XCTAssertEqual(output.id, id)
+            XCTAssertTrue(output.isAlbumImport && !output.isDiagnosticImport)
+            XCTAssertTrue(output.hasCompletedProcessing)
+            XCTAssertNil(output.originalRetentionReceipt)
+            XCTAssertNil(output.decision)
+            XCTAssertTrue(output.processingStagePreviews.isEmpty && output.diagnosticCandidates.isEmpty)
+            XCTAssertEqual(output.originalImageData, data)
+            let info = try imageProperties(output.editedImageData)
+            XCTAssertEqual(info[kCGImagePropertyPixelWidth] as? Int, w)
+            XCTAssertEqual(info[kCGImagePropertyPixelHeight] as? Int, h)
+            XCTAssertEqual(info[kCGImagePropertyOrientation] as? Int, 1)
+            XCTAssertTrue((info[kCGImagePropertyProfileName] as? String ?? "").lowercased().contains("srgb"))
+            let record = try XCTUnwrap(output.oddEvidence?.record)
+            let doc = try XCTUnwrap(JSONSerialization.jsonObject(with: record) as? [String: Any])
+            XCTAssertEqual(doc["engine"] as? String, "PT022.1")
+            XCTAssertEqual(doc["sourceSHA256"] as? String, DiagnosticBundleExporter.sourceSHA256(data))
+            XCTAssertEqual(doc["finalSHA256"] as? String, DiagnosticBundleExporter.sourceSHA256(output.editedImageData))
+            if label.hasPrefix("loop") {
+                let mem = try XCTUnwrap(ODDSessions.recent())
+                let journal = try XCTUnwrap(JSONSerialization.jsonObject(with: mem) as? [String: Any])
+                print("PT022_LOOP",label,journal["peakBytes"] ?? -1,journal["elapsedMS"] ?? -1)
+            } else { try trace22(label) }
+        }
+        print("PT022_RELEASED", label, PhotoProcessingPipeline.memoryFootprint() ?? 0)
+        XCTAssertFalse(ODDSessions.active)
+    }
+
+    private func makePNG22(_ w: Int, _ h: Int) throws -> Data {
+        try autoreleasepool {
+            let cg = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                bytesPerRow: w*4, space: CGColorSpace(name: CGColorSpace.displayP3)!,
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            let gradient = try XCTUnwrap(CGGradient(colorSpace: cg.colorSpace,
+                colorComponents: [0.17,0.25,0.4,1, 0.81,0.72,0.58,1], locations: [0,1], count: 2))
+            cg.drawLinearGradient(gradient, start: .zero, end: CGPoint(x:w,y:h), options: [])
+            cg.setFillColor(red: 0.43, green: 0.25, blue: 0.15, alpha: 1)
+            cg.fill(CGRect(x:w/5,y:h/4,width:w/3,height:h/4))
+            let buffer = NSMutableData()
+            let dest = try XCTUnwrap(CGImageDestinationCreateWithData(buffer,"public.png" as CFString,1,nil))
+            CGImageDestinationAddImage(dest,try XCTUnwrap(cg.makeImage()),nil)
+            XCTAssertTrue(CGImageDestinationFinalize(dest))
+            return buffer as Data
+        }
+    }
+
+    func testPT022Full12MPAnd48MPAlbumJPEG() throws {
+        for (w,h,label) in [(4032,3024,"jpeg12"),(8064,6048,"jpeg48")] {
+            let bytes = try autoreleasepool { try productionJPEG(width: w,height: h,variant: .warmAccent) }
+            try import22(bytes,w,h,label)
+        }
+    }
+
+    func testPT022HEICAndTenBitHLG() throws {
+        // Locally generated charts, no device data. HLG HEVC is 10-bit nclx 9/18/9.
+        for (name,w,h) in [("Chart12",4032,3024),("ChartHLG",1280,960)] {
+            let url = try XCTUnwrap(Bundle(for: type(of: self)).url(forResource: name, withExtension: "heic"))
+            let bytes = try Data(contentsOf: url, options: .alwaysMapped)
+            try import22(bytes,w,h,name)
+        }
+    }
+
+    func testPT022LargeP3ScreenshotAndPanorama() throws {
+        try import22(makePNG22(3840,2880),3840,2880,"P3PNG")
+        try import22(makePNG22(390,18000),390,18000,"scroll")
+    }
+
+    func testPT022RotationAndOverlappingTiles() throws {
+        let base = try productionJPEG(width: 757,height: 527,variant: .warmAccent)
+        let src = try XCTUnwrap(CGImageSourceCreateWithData(base as CFData, nil))
+        let cg = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src,0,nil))
+        let buffer = NSMutableData()
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithData(buffer,"public.jpeg" as CFString,1,nil))
+        CGImageDestinationAddImage(dest,cg,[kCGImagePropertyOrientation: 6] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        let rotated = buffer as Data
+        try import22(rotated,527,757,"exif6")
+        let style = try XCTUnwrap(ODDEngine.styles().first)
+        var p = [Float](repeating: 0, count:64)
+        p[7] = -9
+        p[8] = 0.3
+        p[9] = 0.4
+        p[10] = 0.28
+        p[11] = 0.33
+        p[12] = 12
+        let whole = try ODDEngine.verificationPixels(rotated,style:style,controls:p,block:900)
+        let strip = try ODDEngine.verificationPixels(rotated,style:style,controls:p,block:256)
+        XCTAssertEqual(whole.count,527*757*4)
+        XCTAssertEqual(whole.count,strip.count)
+        var maxError = 0
+        for (l,r) in zip(whole,strip) { maxError = max(maxError,abs(Int(l)-Int(r))) }
+        print("PT022_TILE_MAX_LSB",maxError)
+        XCTAssertLessThanOrEqual(maxError,1)
+    }
+
+    func testPT022Sequential30FileImports() throws {
+        let bytes = try productionJPEG(width: 713,height: 491,variant: .balanced)
+        for i in 1...30 { try import22(bytes,713,491,"loop\(i)") }
+    }
+
+    func testPT022OldDiagnosticFanoutVsOneAlbum() throws {
+        let bytes = try productionJPEG(width: 1408,height: 1008,variant: .balanced)
+        try import22(bytes,1408,1008,"new")
+        let old = CapturedPhoto(originalImageData: bytes, capturedAt: Date(), isDiagnosticImport: true)
+        try ODDSessions.run(id: old.id,source:"old_diagnostic") {
+            let result = try PhotoProcessingPipeline.processShutter(old,useODD:true)
+            XCTAssertNil(result.oddEvidence)
+            XCTAssertTrue(result.isDiagnosticImport)
+            XCTAssertFalse(result.diagnosticCandidates.isEmpty)
+        }
+        try trace22("legacy")
+    }
+
+    func testPT022CancellationInterruptedJournalAndBadInput() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("corrupt")
+        try Data([0,255,12]).write(to:file)
+        XCTAssertThrowsError(try PhotoProcessingPipeline.processAlbumFile(file))
+        let id = UUID()
+        XCTAssertThrowsError(try ODDSessions.run(id:id,source:"album") {
+            ODDSessions.mark("unit_interruption")
+            try XCTUnwrap(ODDSessions.recent()).write(to:root.appendingPathComponent("active.json"))
+            ODDSessions.cancel(id:id)
+            try ODDSessions.check()
+        }) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertFalse(ODDSessions.active)
+        ODDSessions.recover(root)
+        let data = try Data(contentsOf: root.appendingPathComponent("interrupted.json"))
+        let journal = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+        XCTAssertEqual(journal["id"] as? String,id.uuidString)
+        XCTAssertEqual(journal["stage"] as? String,"unit_interruption")
+        XCTAssertEqual(journal["completed"] as? Bool,false)
+        XCTAssertTrue((journal["peakBytes"] as? NSNumber)?.uint64Value ?? 0 > 0)
     }
 }
 #endif

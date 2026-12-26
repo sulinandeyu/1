@@ -269,6 +269,31 @@ static V display(V x){
     return mix((V){y,y,y},x,s);
 }
 
+// PT022-INK. Deltas are relative to the individual operator or additive
+// gains on a specific blend. A signed delta is not a final image mix.
+// Preserve the exact authored result at zero (including legacy 13/52).
+typedef struct {
+    V ink;
+    float gain;
+    int mode[2]; // zero = absent; otherwise one plus the enum
+    float blend[2], lut;
+    int wheel, grade, texture;
+} Stock;
+static inline V response(V x,V y,float d){
+    if(!d)return y;
+    if(d==-1)return x;
+    return mix(y,x,-d);
+}
+static inline float master(float x,const Segment *s,int n,float d){
+    float v=curve(x,s,n);
+    return !d?v:d==-1?x:v+(v-x)*d;
+}
+static void exposure(Tile t,float ev){
+    float k=exp2f(ev);
+    if(k!=1)for(int i=0;i<t.n;i++)t.p[i]=gains(t.p[i],(V){k,k,k});
+    mark(t,0,NULL);
+}
+
 #include "ODDStyles.inc"
 
 int odd_margin(int style){
@@ -277,10 +302,14 @@ int odd_margin(int style){
 static uint8_t byte(float x){return (uint8_t)nearbyintf(limit(x,0,1)*255);}
 int odd_trace(int style,const float *table,int count,const float *p,int np,
               const float *src,uint8_t *out,int w,int h,int x0,int y0,int W,int H,float *trace,uint8_t *outMasks){
-    if(!p || !src || !out || (np!=13 && np!=52) || odd_margin(style)<0)return 0;
+    if(!p || !src || !out || (np!=13 && np!=52 && np!=64) || odd_margin(style)<0)return 0;
     if(w<1 || h<1 || (int64_t)w*h>4194304 || x0<0 || y0<0 || W<w || H<h || x0>W-w || y0>H-h)return 0;
     if((style==5 || style==7 || style==9 || style==11) && (!table || count!=33*33*33*3))return 0;
     for(int i=0;i<np;i++)if(!isfinite(p[i]))return 0;
+    float recipe[64]={0};
+    memcpy(recipe,p,np*sizeof(float));
+    p=recipe;
+    if(p[58]!=0 && p[58]!=1)return 0;
     int n=w*h,ok=1;
     float *a=malloc(sizeof(float)*n*7);
     V *pixels=malloc(sizeof(V)*n);
@@ -297,13 +326,9 @@ int odd_trace(int style,const float *table,int count,const float *p,int np,
         t.p[i]=x;
     }
     mark(t,0,NULL);
-    if(np==52){
-        float k=exp2f(p[13]);
-        if(k!=1)for(int i=0;i<n;i++)t.p[i]=gains(t.p[i],(V){k,k,k});
-        mark(t,0,NULL);
-    }
+    if(np>=52 && !p[58])exposure(t,p[13]);
     int lab=layers(t,style,table,p);
-    if(np==52){
+    if(np>=52){
         if(lab)convert(t,0);
         for(int i=0;i<n;i++){
             V q=t.p[i];
@@ -348,6 +373,7 @@ int odd_trace(int style,const float *table,int count,const float *p,int np,
             float k=spot(i,w,x0,y0,W,H,p);
             t.weight[i]=k;
             V q=density(t.p[i],1+k*p[19]/100);
+            q.x+=p[61]*(q.x-p[15])*k;
             q.x+=p[7]*k+p[18]*(1-k);
             q.y+=p[20]*k;q.z+=p[21]*k;t.p[i]=q;
         }

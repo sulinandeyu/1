@@ -1,8 +1,34 @@
 import Foundation
 import Darwin
-#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
 import ImageIO
+
+/// All heavy UI work shares a single render lane in the experimental build.
+/// Detached work inherits cancellation explicitly, including while queued.
+enum PhotoWork {
+    static func run<T: Sendable>(
+        id: UUID, source: String, _ body: @escaping @Sendable () throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        let work = Task.detached(priority: .userInitiated) {
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+            return try ODDSessions.run(id: id, source: source, body)
+#else
+            try Task.checkCancellation()
+            return try autoreleasepool(invoking: body)
 #endif
+        }
+        return try await withTaskCancellationHandler {
+            let result = try await work.value
+            try Task.checkCancellation()
+            return result
+        } onCancel: {
+            work.cancel()
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+            ODDSessions.cancel(id: id)
+#endif
+        }
+    }
+}
 
 final class PhotoProcessingPipeline {
     private let analyzer: PhotoAnalyzer
@@ -37,8 +63,36 @@ final class PhotoProcessingPipeline {
         self.referenceMatcher = referenceMatcher
     }
 
+    /// Only PhotosPicker receipts enter here. A is mapped from the copied
+    /// file, never staged as a new camera capture. No historical diagnostics.
+    static func processAlbumFile(_ url: URL, id: UUID = UUID()) throws -> CapturedPhoto {
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
-    /// Called after staging A. Diagnostic imports and the B control keep the
+        return try ODDSessions.run(id: id, source: "album") {
+            ODDSessions.mark("album_map")
+            let input = try albumInput(url, id: id)
+            try ODDSessions.check()
+            return try processShutter(input, useODD: true)
+        }
+#else
+        return try PhotoProcessingPipeline().process(albumInput(url, id: id))
+#endif
+    }
+
+    static func albumInput(_ url: URL, id: UUID) throws -> CapturedPhoto {
+        let bytes = try Data(contentsOf: url, options: .alwaysMapped)
+        guard let size = orientedSize(bytes) else {
+            throw PhotoProcessingError.qualityValidationFailed("不支持该相册格式、文件不完整或元数据无效。")
+        }
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+        ODDSessions.mark("album_mapped", [
+            "bytes": String(bytes.count), "width": String(Int(size.width)), "height": String(Int(size.height))
+        ])
+#endif
+        return CapturedPhoto(id: id, originalImageData: bytes, capturedAt: Date(), isAlbumImport: true)
+    }
+
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+    /// Called after staging a shutter A or mapping a selected album file. Diagnostic imports and the B control keep the
     /// existing pipeline. An ODD error must reach the original-only rescue UI.
     static func processShutter(_ photo: CapturedPhoto, useODD: Bool) throws -> CapturedPhoto {
         guard useODD, !photo.isDiagnosticImport else {
@@ -65,8 +119,10 @@ final class PhotoProcessingPipeline {
         )
     }
 
+#endif
+
     private static func orientedSize(_ data: Data, requireJPEG: Bool = false) -> CGSize? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetStatus(source) == .statusComplete,
               !requireJPEG || CGImageSourceGetType(source).map({ $0 as String }) == "public.jpeg",
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -77,11 +133,22 @@ final class PhotoProcessingPipeline {
             ? CGSize(width: height, height: width)
             : CGSize(width: width, height: height)
     }
+
+    private func legacyStage(_ name: String, diagnostic: Bool = false) throws {
+        try Task.checkCancellation()
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+        try ODDSessions.check()
+        ODDSessions.mark(name)
+        if diagnostic && ODDSessions.constrained {
+            throw PhotoProcessingError.qualityValidationFailed("设备内存紧张，已暂停额外诊断。请稍后重试。")
+        }
 #endif
+    }
 
     func process(_ photo: CapturedPhoto) throws -> CapturedPhoto {
         let totalStart = ProcessInfo.processInfo.systemUptime
         let startingMemory = Self.memoryFootprint()
+        try legacyStage("legacy_analysis", diagnostic: photo.isDiagnosticImport)
         let analysisStart = totalStart
         // 1. 理解照片
         let analysis = try analyzer.analyze(
@@ -145,6 +212,7 @@ final class PhotoProcessingPipeline {
             "摄影总监决策完成 \(Self.milliseconds(decisionDuration))ms：候选目标=\(productionDecisions.map(\.targetProfileIdentifier).joined(separator: ","), privacy: .public)；首目标场景仅作分析=\(decision.sceneStrategy.rawValue)，逐图目标=\(decision.adaptiveTarget.summaryText, privacy: .public)，目标依据=\(decision.adaptiveTarget.rationale, privacy: .public)，区域计划=[\(treatmentTrace, privacy: .public)]，逐图参数=[\(parameterEvidenceTrace, privacy: .public)]，人物保护=\(decision.treatmentPlan.portraitProtection.isActive)，结构化问题=[\(structuredDiagnosis.traceSummary, privacy: .public)]，配方=\(decision.recipe.traceSummary, privacy: .public)"
         )
         // 5. 先在低分辨率预览上比较由同一摄影决策派生的候选。
+        try legacyStage("legacy_candidates", diagnostic: photo.isDiagnosticImport)
         let candidateStart = ProcessInfo.processInfo.systemUptime
         let candidateResult = try evaluateCandidates(
             originalData: photo.originalImageData,
@@ -163,6 +231,7 @@ final class PhotoProcessingPipeline {
         )
 
         // 6. 只对优胜方案执行完整分辨率渲染。
+        try legacyStage("legacy_render_B", diagnostic: photo.isDiagnosticImport)
         let renderStart = ProcessInfo.processInfo.systemUptime
         let initialEditedData = try renderer.renderAutomaticEdit(
             from: photo.originalImageData,
@@ -186,6 +255,7 @@ final class PhotoProcessingPipeline {
         )
         let renderDuration = ProcessInfo.processInfo.systemUptime - renderStart
         // 7. 与原片比较并检查成片质量；最多只允许一次有边界修正。
+        try legacyStage("legacy_quality", diagnostic: photo.isDiagnosticImport)
         let qualityStart = ProcessInfo.processInfo.systemUptime
         let initialQualityCheck = try qualityService.check(
             originalData: photo.originalImageData,
@@ -203,6 +273,7 @@ final class PhotoProcessingPipeline {
             recipe: selectedDecision.recipe,
             regionalExecutionDetails: initialRegionalExecutionDetails
         )
+        try legacyStage("legacy_feedback", diagnostic: photo.isDiagnosticImport)
         let finalEdit = try chooseFinalEdit(
             originalData: photo.originalImageData,
             initialEditedData: initialEditedData,
@@ -228,18 +299,21 @@ final class PhotoProcessingPipeline {
 
         // The reference-driven path is an isolated experiment. It runs only for
         // explicit diagnostic imports, produces candidate C, and never replaces B.
+        if photo.isDiagnosticImport { try legacyStage("legacy_reference", diagnostic: photo.isDiagnosticImport) }
         let referenceValidation = evaluateReferenceCandidate(
             originalData: photo.originalImageData,
             analysis: analysis,
             problems: problemReport,
             isDiagnosticImport: photo.isDiagnosticImport
         )
+        if photo.isDiagnosticImport { try legacyStage("legacy_measured", diagnostic: photo.isDiagnosticImport) }
         let measuredAestheticValidation = configuration.diagnosticValidation.isolatedManualOnly ? nil : evaluateMeasuredAestheticCandidate(
             originalData: photo.originalImageData,
             analysis: analysis,
             problems: problemReport,
             isDiagnosticImport: photo.isDiagnosticImport
         )
+        if photo.isDiagnosticImport { try legacyStage("legacy_experiments", diagnostic: photo.isDiagnosticImport) }
         let aestheticTargetExperiments = configuration.diagnosticValidation.isolatedManualOnly ? [] : evaluateAestheticTargetExperiments(
             originalData: photo.originalImageData,
             analysis: analysis,
@@ -251,11 +325,13 @@ final class PhotoProcessingPipeline {
             experiments: aestheticTargetExperiments,
             analysis: analysis
         )
+        if photo.isDiagnosticImport { try legacyStage("legacy_manual", diagnostic: photo.isDiagnosticImport) }
         let manualValidation = evaluateManualCandidate(
             originalData: photo.originalImageData,
             analysis: analysis,
             isDiagnosticImport: photo.isDiagnosticImport
         )
+        if photo.isDiagnosticImport { try legacyStage("legacy_v2", diagnostic: photo.isDiagnosticImport) }
         let automaticDirectorV2Validation = configuration.diagnosticValidation.isolatedManualOnly ? nil : evaluateAutomaticDirectorV2(
             originalData: photo.originalImageData,
             analysis: analysis,
@@ -323,6 +399,7 @@ final class PhotoProcessingPipeline {
         if let v2 = automaticDirectorV2Validation {
             stageRecords.append(v2.stage)
         }
+        try legacyStage("legacy_diagnostics", diagnostic: photo.isDiagnosticImport)
         let diagnosticsResult: ImageDiagnosticsResult?
         do {
             let finalRegionImpacts = try qualityService.measureRegionImpacts(
@@ -368,6 +445,7 @@ final class PhotoProcessingPipeline {
             AppLogger.imageEngine.error("成片差异诊断失败：\(error.localizedDescription)")
         }
 
+        try legacyStage("legacy_previews", diagnostic: photo.isDiagnosticImport)
         let stagePreviews: [ProcessingStagePreview]
         do {
             let renderedStages = try renderer.renderStagePreviews(
@@ -438,6 +516,7 @@ final class PhotoProcessingPipeline {
             AppLogger.imageEngine.error("处理阶段预览生成失败：\(error.localizedDescription)")
         }
 
+        if photo.isDiagnosticImport { try legacyStage("legacy_evidence", diagnostic: photo.isDiagnosticImport) }
         let diagnosticCandidates = photo.isDiagnosticImport
             ? makeDiagnosticCandidateEvidence(
                 finalDecision: finalDecision,
@@ -461,6 +540,7 @@ final class PhotoProcessingPipeline {
             editedImageData: finalEdit.data,
             capturedAt: photo.capturedAt,
             isDiagnosticImport: photo.isDiagnosticImport,
+            isAlbumImport: photo.isAlbumImport,
             skinMask: photo.skinMask,
             analysis: analysis,
             problemReport: problemReport,

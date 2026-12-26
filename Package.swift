@@ -31,6 +31,7 @@ let package = Package(
                 "ImageEngine/ODDEngine.swift",
                 "ImageEngine/ODDVision.swift",
                 "ImageEngine/ODDExport.swift",
+                "ImageEngine/ODDMemory.swift",
                 "ImageEngine/ODDFeedback.inc",
                 "ImageEngine/ODDPrint.c",
                 "ImageEngine/ODDPrint.h",

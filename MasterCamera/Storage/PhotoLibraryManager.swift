@@ -3,6 +3,7 @@ import Photos
 enum PhotoLibrarySaveResult: Equatable, Sendable {
     case captured(PhotoLibrarySaveOutcome)
     case originalMemoryRescue(OriginalRetentionReceipt)
+    case albumEdit(hash: String, reused: Bool)
     case diagnosticAssets
 }
 
@@ -50,6 +51,7 @@ private final class IdentifierBox: @unchecked Sendable {
 
 enum PhotoLibraryManager {
     private static let systemWriter = SystemPhotoLibraryAssetWriter()
+    private static let albumEdits = AlbumEditSaver(writer: systemWriter)
     private static let saveCoordinator = PhotoSaveCoordinator(
         store: .shared,
         writer: systemWriter
@@ -67,6 +69,9 @@ enum PhotoLibraryManager {
             throw PhotoLibraryError.invalidImageData
         }
 
+        if photo.isAlbumImport {
+            return try await albumEdits.save(photo)
+        }
         if photo.isDiagnosticImport {
             guard photo.hasCompletedProcessing else {
                 throw PhotoLibraryError.processingIncomplete
@@ -149,6 +154,55 @@ enum PhotoLibraryManager {
                 request.addResource(with: .photo, data: candidate.imageData, options: options)
             }
         }
+    }
+}
+
+/// A selected asset is not a new capture. Within this import session a repeated
+/// save may only acknowledge the same edited payload. No persistent shutter
+/// receipt or new original asset is created for album edits.
+actor AlbumEditSaver {
+    private let writer: any PhotoLibraryAssetWriting
+    private var saved: [UUID: String] = [:]
+    private var unconfirmed: Set<UUID> = []
+    private var active: Set<UUID> = []
+
+    init(writer: any PhotoLibraryAssetWriting) { self.writer = writer }
+
+    func save(_ photo: CapturedPhoto) async throws -> PhotoLibrarySaveResult {
+        guard photo.isAlbumImport, !photo.isDiagnosticImport, photo.originalRetentionReceipt == nil,
+              photo.hasCompletedProcessing else { throw PhotoLibraryError.processingIncomplete }
+        let hash = OriginalPhotoRetentionStore.sha256(photo.editedImageData)
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+        guard let evidence = photo.oddEvidence,
+              let record = try JSONSerialization.jsonObject(with: evidence.record) as? [String: Any],
+              record["sourceSHA256"] as? String == OriginalPhotoRetentionStore.sha256(photo.originalImageData),
+              record["finalSHA256"] as? String == hash else { throw PhotoLibraryError.invalidImageData }
+#endif
+        guard !unconfirmed.contains(photo.id) else {
+            throw PhotoSaveCoordinatorError.needsReconciliation("请先核对相册中导入的成片。")
+        }
+        if let previous = saved[photo.id] {
+            guard previous == hash else { throw PhotoLibraryError.invalidImageData }
+            return .albumEdit(hash: hash, reused: true)
+        }
+        guard active.insert(photo.id).inserted else { throw PhotoSaveCoordinatorError.saveInProgress }
+        defer { active.remove(photo.id) }
+        var authorization = await writer.authorizationStatus()
+        if authorization == .notDetermined { authorization = await writer.requestAuthorization() }
+        guard authorization == .authorized else { throw PhotoLibraryError.permissionDenied }
+        do {
+            let asset = try await writer.createAsset(.init(
+                data: photo.editedImageData, filename: "XiaoSuCamera_\(photo.id.uuidString)_Edited.jpg"
+            ))
+            guard !asset.isEmpty else {
+                throw PhotoLibraryAssetWriterError.commitConfirmationUnknown("Photos 未返回成片标识。")
+            }
+        } catch PhotoLibraryAssetWriterError.commitConfirmationUnknown(let reason) {
+            unconfirmed.insert(photo.id)
+            throw PhotoSaveCoordinatorError.confirmationUnknown(reason)
+        }
+        saved[photo.id] = hash
+        return .albumEdit(hash: hash, reused: false)
     }
 }
 

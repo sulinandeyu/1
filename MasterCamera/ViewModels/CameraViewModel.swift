@@ -1,6 +1,8 @@
 import AVFoundation
 import Combine
 import CoreGraphics
+import CoreTransferable
+import UniformTypeIdentifiers
 import Foundation
 import PhotosUI
 import SwiftUI
@@ -19,8 +21,12 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var recoverableOriginalCount = 0
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
     @Published var useODD = true
+    @Published private(set) var interruptedSession: URL?
 #endif
 
+    private var work: Task<Void, Never>?
+    private var workID: UUID?
+    private var backgrounded = false
     let cameraManager = CameraManager()
     private let originalRetentionStore: OriginalPhotoRetentionStore
     private var recoverableOriginals: [OriginalRetentionReceipt] = []
@@ -42,6 +48,9 @@ final class CameraViewModel: ObservableObject {
     }
 
     func onAppear() {
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+        interruptedSession = ODDSessions.lastReport()
+#endif
         cameraManager.prepare()
         Task { await initializeOriginalRecovery() }
     }
@@ -50,14 +59,50 @@ final class CameraViewModel: ObservableObject {
         cameraManager.stopSession()
     }
 
+    func enteredBackground() {
+        backgrounded = true
+        cancelProcessing()
+        cameraManager.stopSession()
+    }
+
+    func becameActive() {
+        backgrounded = false
+        if !processingState.isProcessing, capturedPhoto == nil { cameraManager.startSession() }
+    }
+
+    func cancelProcessing() {
+        work?.cancel()
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+        if let workID { ODDSessions.cancel(id: workID) }
+#endif
+    }
+
+    private func launch(id: UUID, _ body: @MainActor @escaping () async -> Void) {
+        workID = id
+        processingState = .analyzing
+        cameraManager.stopSession()
+        work = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                work = nil
+                workID = nil
+                processingState = .idle
+                diagnosticBatchProgress = nil
+                if !backgrounded, capturedPhoto == nil { cameraManager.startSession() }
+            }
+            await body()
+        }
+        if backgrounded { cancelProcessing() }
+    }
+
     func switchCamera() {
         guard !processingState.isProcessing else { return }
         cameraManager.switchCamera()
     }
 
     func capturePhoto() {
-        guard !processingState.isProcessing else { return }
-
+        guard !processingState.isProcessing, state == .ready else { return }
+        processingState = .analyzing
         errorMessage = nil
         cameraManager.capturePhoto { [weak self] result in
             Task { @MainActor in
@@ -65,128 +110,130 @@ final class CameraViewModel: ObservableObject {
                 case .success(let photo):
                     self?.processCapturedPhoto(photo)
                 case .failure(let error):
+                    self?.processingState = .idle
                     self?.errorMessage = error.localizedDescription
                 }
             }
         }
     }
 
-    func processImportedPhotoData(_ data: Data) {
-        guard !processingState.isProcessing else { return }
-        guard !data.isEmpty else {
-            errorMessage = "导入的样片为空。"
-            return
+    private func loadPhoto(_ item: PhotosPickerItem, id: UUID, source: String) async throws -> AlbumFile {
+        try Task.checkCancellation()
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+        return try await ODDSessions.transfer(id: id, source: source) {
+            try await AlbumFile.receive(item)
         }
-
-        AppLogger.imageEngine.info("导入真实样片复测：\(data.count) bytes")
-        processCapturedPhoto(
-            CapturedPhoto(
-                originalImageData: data,
-                editedImageData: nil,
-                capturedAt: Date(),
-                isDiagnosticImport: true
-            )
-        )
+#else
+        return try await AlbumFile.receive(item)
+#endif
     }
 
-    /// Device-local Task 2-A evidence flow. Only A enters PhotoProcessingPipeline.
-    /// T is retained by this task solely for the final local ZIP and can never
-    /// influence analysis, parameters, masks or rendered pixels.
-    func processTask2AValidation(sourceData: Data, targetData: Data) {
+    func processAlbumItem(_ item: PhotosPickerItem) {
         guard !processingState.isProcessing else { return }
-        guard !sourceData.isEmpty, !targetData.isEmpty else {
-            errorMessage = "Task 2-A 的 A 或 T 数据为空。"
-            return
-        }
+        let id = UUID()
         errorMessage = nil
-        if let previousArchive = diagnosticBatchArchive?.url {
-            try? FileManager.default.removeItem(at: previousArchive)
-        }
-        diagnosticBatchArchive = nil
-        processingState = .analyzing
-        Task { [weak self] in
-            guard let self else { return }
+        saveState = .idle
+        launch(id: id) { [self] in
             do {
-                let input = CapturedPhoto(
-                    originalImageData: sourceData,
-                    editedImageData: nil,
-                    capturedAt: Date(),
-                    isDiagnosticImport: true
-                )
+                let file = try await loadPhoto(item, id: id, source: "album")
+                defer { file.discard() }
                 processingState = .rendering
-                let processed = try await Task.detached(priority: .userInitiated) {
-                    try PhotoProcessingPipeline().process(input)
-                }.value
+                let result: CapturedPhoto
+                do {
+                    result = try await PhotoWork.run(id: id, source: "album") {
+                        try PhotoProcessingPipeline.processAlbumFile(file.url, id: id)
+                    }
+                } catch {
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+                    // Keep only decodable, genuinely rejected ODD evidence.
+                    // Invalid and unsupported files never go through another decode.
+                    if let failure = error as? ODDRejection, !Task.isCancelled {
+                        let input = try PhotoProcessingPipeline.albumInput(file.url, id: id)
+                        capturedPhoto = ODDExport.rejected(input, error: failure).attachingRunEvidence()
+                        saveState = .failed("ODD 无可交付成片。原图仍在相册。")
+                        return
+                    }
+#endif
+                    throw error
+                }
                 processingState = .finalizing
-                let archiveURL = try await Task.detached(priority: .utility) {
-                    try DiagnosticBundleExporter().makeArchive(
-                        for: processed,
-                        externalResearchTargetData: targetData
-                    )
-                }.value
-                diagnosticBatchArchive = DiagnosticBatchArchive(
-                    url: archiveURL,
-                    requestedCount: 1,
-                    completedCount: 1,
-                    failedCount: 0
-                )
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+                capturedPhoto = result.attachingRunEvidence()
+#else
+                capturedPhoto = result
+#endif
+            } catch is CancellationError {
+                errorMessage = nil
             } catch {
-                errorMessage = "Task 2-A 本机渲染或证据导出失败：\(error.localizedDescription)"
+                errorMessage = "相册处理失败，原图仍在相册：\(error.localizedDescription)"
             }
-            processingState = .idle
         }
     }
 
-#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE
-    /// PT-LEARN-007 device-local ORACLE reproduction. A is the only render
-    /// input. T is passed only to the local ZIP exporter after all analysis,
-    /// masks, parameters and Core Image pixels have already been produced.
-    func processPTLearnOracleValidation(sourceData: Data, targetData: Data) {
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+    func processHistoricalDiagnostic(_ item: PhotosPickerItem) {
         guard !processingState.isProcessing else { return }
-        guard !sourceData.isEmpty, !targetData.isEmpty else {
-            errorMessage = "PT-LEARN ORACLE 的 A 或 T 数据为空。"
-            return
-        }
+        let id = UUID()
         errorMessage = nil
-        if let previousArchive = diagnosticBatchArchive?.url {
-            try? FileManager.default.removeItem(at: previousArchive)
-        }
-        diagnosticBatchArchive = nil
-        processingState = .analyzing
-        Task { [weak self] in
-            guard let self else { return }
+        saveState = .idle
+        launch(id: id) { [self] in
             do {
-                let input = CapturedPhoto(
-                    originalImageData: sourceData,
-                    editedImageData: nil,
-                    capturedAt: Date(),
-                    isDiagnosticImport: true
-                )
+                let file = try await loadPhoto(item, id: id, source: "historical_diagnostic")
+                defer { file.discard() }
                 processingState = .rendering
-                let processed = try await Task.detached(priority: .userInitiated) {
-                    try PhotoProcessingPipeline(configuration: .ptLearnOracleDiagnostic)
-                        .process(input)
-                }.value
-                processingState = .finalizing
-                let archiveURL = try await Task.detached(priority: .utility) {
-                    try DiagnosticBundleExporter().makeArchive(
-                        for: processed,
-                        externalResearchTargetData: targetData
-                    )
-                }.value
-                diagnosticBatchArchive = DiagnosticBatchArchive(
-                    url: archiveURL,
-                    requestedCount: 1,
-                    completedCount: 1,
-                    failedCount: 0
-                )
-            } catch {
-                errorMessage = "PT-LEARN ORACLE 本机渲染或证据导出失败：\(error.localizedDescription)"
-            }
-            processingState = .idle
+                capturedPhoto = try await PhotoWork.run(id: id, source: "historical_diagnostic") {
+                    let input = CapturedPhoto(id: id, originalImageData: try file.map(), capturedAt: Date(),
+                                              isDiagnosticImport: true)
+                    return try PhotoProcessingPipeline().process(input)
+                }
+            } catch is CancellationError { return }
+            catch { errorMessage = "历史诊断失败：\(error.localizedDescription)" }
         }
     }
 #endif
+
+    /// A alone enters the legacy pipeline. T is mapped only after rendering.
+    func processValidationPair(_ pair: [PhotosPickerItem], oracle: Bool) {
+        guard !processingState.isProcessing, pair.count == 2 else { return }
+        let id = UUID()
+        let route = oracle ? "legacy_oracle" : "legacy_task2a"
+        errorMessage = nil
+        discardBatchArchive()
+        launch(id: id) { [self] in
+            do {
+                let file = try await loadPhoto(pair[0], id: id, source: route)
+                defer { file.discard() }
+                processingState = .rendering
+                let result = try await PhotoWork.run(id: id, source: route) {
+                    let input = CapturedPhoto(id: id, originalImageData: try file.map(), capturedAt: Date(),
+                                              isDiagnosticImport: true)
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE
+                    if oracle {
+                        return try PhotoProcessingPipeline(configuration: .ptLearnOracleDiagnostic).process(input)
+                    }
+#endif
+                    return try PhotoProcessingPipeline().process(input)
+                }
+                processingState = .finalizing
+                let target = try await loadPhoto(pair[1], id: id, source: route + "_target")
+                defer { target.discard() }
+                let archiveURL = try await PhotoWork.run(id: id, source: route + "_zip") {
+                    try DiagnosticBundleExporter().makeArchive(
+                        for: result, externalResearchTargetData: try target.map()
+                    )
+                }
+                diagnosticBatchArchive = DiagnosticBatchArchive(
+                    url: archiveURL, requestedCount: 1, completedCount: 1, failedCount: 0
+                )
+            } catch is CancellationError { return }
+            catch { errorMessage = "A/T 本机渲染或导出失败：\(error.localizedDescription)" }
+        }
+    }
+
+    private func discardBatchArchive() {
+        if let url = diagnosticBatchArchive?.url { try? FileManager.default.removeItem(at: url) }
+        diagnosticBatchArchive = nil
+    }
 
     /// Runs the exact production analysis/solver/Core Image pipeline for up to
     /// seven private library assets. Processing is deliberately serial: only
@@ -201,11 +248,7 @@ final class CameraViewModel: ObservableObject {
         }
 
         errorMessage = nil
-        if let previousArchive = diagnosticBatchArchive?.url {
-            try? FileManager.default.removeItem(at: previousArchive)
-        }
-        diagnosticBatchArchive = nil
-        processingState = .analyzing
+        discardBatchArchive()
         diagnosticBatchProgress = DiagnosticBatchProgress(
             completedCount: 0,
             totalCount: selectedItems.count,
@@ -213,12 +256,13 @@ final class CameraViewModel: ObservableObject {
             failureCount: 0
         )
 
-        Task { [weak self] in
-            guard let self else { return }
+        let id = UUID()
+        launch(id: id) { [self] in
             var completedCases: [DiagnosticBatchCase] = []
             var failures: [DiagnosticBatchFailure] = []
 
             for (offset, item) in selectedItems.enumerated() {
+                if Task.isCancelled { break }
                 let index = offset + 1
                 diagnosticBatchProgress = DiagnosticBatchProgress(
                     completedCount: completedCases.count,
@@ -229,22 +273,16 @@ final class CameraViewModel: ObservableObject {
 
                 var sourceHash: String?
                 do {
-                    guard let data = try await item.loadTransferable(type: Data.self), !data.isEmpty else {
-                        throw DiagnosticBatchProcessingError.emptyImport
-                    }
-                    sourceHash = DiagnosticBundleExporter.sourceSHA256(data)
+                    let file = try await loadPhoto(item, id: id, source: "legacy_batch")
+                    defer { file.discard() }
                     processingState = .rendering
-                    let input = CapturedPhoto(
-                        originalImageData: data,
-                        editedImageData: nil,
-                        capturedAt: Date(),
-                        isDiagnosticImport: true
-                    )
-                    let processed = try await Task.detached(priority: .userInitiated) {
-                        try PhotoProcessingPipeline().process(input)
-                    }.value
+                    let processed = try await PhotoWork.run(id: id, source: "legacy_batch") {
+                        let input = CapturedPhoto(originalImageData: try file.map(), capturedAt: Date(),
+                                                  isDiagnosticImport: true)
+                        return try PhotoProcessingPipeline().process(input)
+                    }
                     processingState = .finalizing
-                    let preparedCase = try await Task.detached(priority: .utility) {
+                    let preparedCase = try await PhotoWork.run(id: id, source: "legacy_batch_case_zip") {
                         let individualArchive = try DiagnosticBundleExporter().makeArchive(for: processed)
                         let imageDirectory = FileManager.default.temporaryDirectory
                             .appendingPathComponent("XiaoSuCamera_BatchCase_\(UUID().uuidString)", isDirectory: true)
@@ -253,7 +291,8 @@ final class CameraViewModel: ObservableObject {
                             withIntermediateDirectories: true
                         )
                         var blindImages: [DiagnosticBatchImageFile] = []
-                        let originalURL = imageDirectory.appendingPathComponent("A_original.jpg")
+                        let ext = DiagnosticBundleExporter.imageFileExtension(processed.originalImageData)
+                        let originalURL = imageDirectory.appendingPathComponent("A_original." + ext)
                         try processed.originalImageData.write(to: originalURL, options: .atomic)
                         blindImages.append(DiagnosticBatchImageFile(
                             identifier: "A",
@@ -300,8 +339,9 @@ final class CameraViewModel: ObservableObject {
                                 eligibleForPreference: eligible
                             ))
                         }
-                        return (individualArchive, blindImages)
-                    }.value
+                        return (individualArchive, blindImages, DiagnosticBundleExporter.sourceSHA256(processed.originalImageData))
+                    }
+                    sourceHash = preparedCase.2
                     let summaries = processed.diagnosticCandidates.map { candidate in
                         DiagnosticBatchCandidateSummary(
                             identifier: candidate.identifier,
@@ -339,17 +379,19 @@ final class CameraViewModel: ObservableObject {
 
             do {
                 processingState = .finalizing
-                let archive = try await Task.detached(priority: .utility) {
+                let archive = try await PhotoWork.run(id: id, source: "legacy_batch_zip") { [completedCases, failures] in
                     try DiagnosticBatchBundleExporter().makeArchive(
                         requestedCount: selectedItems.count,
                         cases: completedCases,
                         failures: failures
                     )
-                }.value
+                }
                 diagnosticBatchArchive = archive
                 if archive.failedCount > 0 {
                     errorMessage = "批量取证完成：成功 \(archive.completedCount) 张，失败 \(archive.failedCount) 张。失败原因已写入 ZIP。"
                 }
+            } catch is CancellationError {
+                errorMessage = nil
             } catch {
                 AppLogger.imageEngine.error("批量诊断打包失败：\(error.localizedDescription)")
                 errorMessage = "批量诊断打包失败：\(error.localizedDescription)"
@@ -365,10 +407,6 @@ final class CameraViewModel: ObservableObject {
             diagnosticBatchProgress = nil
             processingState = .idle
         }
-    }
-
-    func reportImportFailure(_ message: String) {
-        errorMessage = message
     }
 
     func focusAndExpose(at point: CGPoint) {
@@ -418,17 +456,31 @@ final class CameraViewModel: ObservableObject {
 
     func saveCapturedPhoto() {
         guard let capturedPhoto else { return }
-        guard !saveState.isSaving else { return }
-
+        guard !saveState.isSaving, !saveState.isCompleted else { return }
+        if capturedPhoto.isAlbumImport, !capturedPhoto.hasCompletedProcessing { return }
+        saveState = capturedPhoto.hasCompletedProcessing ? .saving : .savingOriginalOnly
         Task {
-            saveState = capturedPhoto.hasCompletedProcessing
-                ? .saving
-                : .savingOriginalOnly
-
             do {
-                let result = try await PhotoLibraryManager.savePhotos(capturedPhoto)
+                let result: PhotoLibrarySaveResult
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+                if capturedPhoto.hasCompletedProcessing, capturedPhoto.oddEvidence != nil {
+                    result = try await ODDSessions.transfer(
+                        id: capturedPhoto.id, source: capturedPhoto.isAlbumImport ? "album_save" : "shutter_save",
+                        stage: "Photos.addOnly"
+                    ) { try await PhotoLibraryManager.savePhotos(capturedPhoto) }
+                } else {
+                    result = try await PhotoLibraryManager.savePhotos(capturedPhoto)
+                }
+#else
+                result = try await PhotoLibraryManager.savePhotos(capturedPhoto)
+#endif
                 errorMessage = nil
                 switch result {
+                case .albumEdit(let hash, let reused):
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+                    self.capturedPhoto = capturedPhoto.recordingAlbumSave(hash: hash, reused: reused).attachingSaveEvidence()
+#endif
+                    saveState = .saved
                 case .diagnosticAssets:
                     saveState = .savedDiagnosticBundle
                 case .originalMemoryRescue(let receipt):
@@ -437,7 +489,7 @@ final class CameraViewModel: ObservableObject {
                     saveState = .savedOriginalMemoryRescue
                 case .captured(let outcome):
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
-                    self.capturedPhoto = capturedPhoto.recordingODDSave(outcome)
+                    self.capturedPhoto = capturedPhoto.recordingODDSave(outcome).attachingSaveEvidence()
 #else
                     self.capturedPhoto = capturedPhoto
                         .replacingOriginalRetentionReceipt(outcome.originalReceipt)
@@ -448,6 +500,11 @@ final class CameraViewModel: ObservableObject {
                 }
                 await refreshRecoverableOriginals()
             } catch {
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+                if self.capturedPhoto?.id == capturedPhoto.id, capturedPhoto.oddEvidence != nil {
+                    self.capturedPhoto = capturedPhoto.attachingSaveEvidence()
+                }
+#endif
                 errorMessage = error.localizedDescription
                 if let coordinatorError = error as? PhotoSaveCoordinatorError {
                     switch coordinatorError {
@@ -472,9 +529,7 @@ final class CameraViewModel: ObservableObject {
         let renderWithODD = useODD && !photo.isDiagnosticImport
 #endif
 
-        Task { [weak self] in
-            guard let self else { return }
-
+        launch(id: photo.id) { [self] in
             let preparedPhoto: CapturedPhoto
             if !OriginalRetentionPolicy.shouldStageNewCapture(
                 isDiagnosticImport: photo.isDiagnosticImport
@@ -520,24 +575,23 @@ final class CameraViewModel: ObservableObject {
                 }
             }
 
-            try? await Task.sleep(nanoseconds: 120_000_000)
             processingState = .rendering
-
             do {
-                let processedPhoto = try await Task.detached(priority: .userInitiated) {
+                let processedPhoto = try await PhotoWork.run(id: preparedPhoto.id, source: "shutter") {
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
                     return try PhotoProcessingPipeline.processShutter(preparedPhoto, useODD: renderWithODD)
 #else
                     return try PhotoProcessingPipeline().process(preparedPhoto)
 #endif
                 }
-                .value
-
                 processingState = .finalizing
-                try? await Task.sleep(nanoseconds: 120_000_000)
-
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+                capturedPhoto = processedPhoto.attachingRunEvidence()
+#else
                 capturedPhoto = processedPhoto
-                processingState = .idle
+#endif
+            } catch is CancellationError {
+                errorMessage = "已取消后期，原图可从待保存列表恢复。"
             } catch {
                 AppLogger.imageEngine.error("照片处理失败：\(error.localizedDescription)")
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE
@@ -552,7 +606,7 @@ final class CameraViewModel: ObservableObject {
 #endif
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
                 if renderWithODD {
-                    capturedPhoto = ODDExport.rejected(preparedPhoto, error: error)
+                    capturedPhoto = ODDExport.rejected(preparedPhoto, error: error).attachingRunEvidence()
                 }
 #endif
                 saveState = .processingFailedOriginalAvailable
@@ -611,3 +665,50 @@ private enum DiagnosticBatchProcessingError: LocalizedError {
     }
 }
 
+
+/// Photos only lends the provider URL during FileRepresentation's callback.
+/// Copy while it is valid; only the resulting read-only mapping survives
+/// unlink at the end of this operation. No fallback to loading the whole asset.
+private final class AlbumFile: Transferable, Sendable {
+    let url: URL
+
+    private init(copying providerURL: URL) throws {
+        let file = FileManager.default
+        let dir = file.temporaryDirectory.appendingPathComponent("PhotoImport-\(UUID().uuidString)", isDirectory: true)
+        url = dir.appendingPathComponent("asset")
+        try file.createDirectory(at: dir, withIntermediateDirectories: false,
+                                 attributes: [.protectionKey: FileProtectionType.completeUnlessOpen])
+        do {
+            try Task.checkCancellation()
+            try file.copyItem(at: providerURL, to: url)
+            try file.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: url.path)
+            try Task.checkCancellation()
+        } catch {
+            try? file.removeItem(at: dir)
+            throw error
+        }
+    }
+
+    func map() throws -> Data {
+        let data = try Data(contentsOf: url, options: .alwaysMapped)
+        guard !data.isEmpty else { throw DiagnosticBatchProcessingError.emptyImport }
+        return data
+    }
+
+    func discard() { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    deinit { discard() }
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { received in
+            try AlbumFile(copying: received.file)
+        }
+    }
+
+    static func receive(_ item: PhotosPickerItem) async throws -> AlbumFile {
+        guard let result = try await item.loadTransferable(type: AlbumFile.self) else {
+            throw DiagnosticBatchProcessingError.emptyImport
+        }
+        try Task.checkCancellation()
+        return result
+    }
+}

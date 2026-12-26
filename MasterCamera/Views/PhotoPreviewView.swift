@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import ImageIO
 
 struct PhotoPreviewView: View {
     let photo: CapturedPhoto
@@ -7,6 +8,9 @@ struct PhotoPreviewView: View {
     let onSave: () -> Void
     let onRetake: () -> Void
 
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var preview: UIImage?
+    @State private var secondaryWork: Task<Void, Never>?
     @State private var selectedVersion: PhotoVersion = .edited
     @State private var selectedStageID: String?
     @State private var isPressingOriginal = false
@@ -24,7 +28,7 @@ struct PhotoPreviewView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            if let image = displayedImage {
+            if let image = preview {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
@@ -121,13 +125,15 @@ struct PhotoPreviewView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(
-                            photo.isDiagnosticImport
+                            photo.isAlbumImport ? "仅保存成片，原图已在相册"
+                            : photo.isDiagnosticImport
                                 ? "保存 A/B 及可用的 C/D/E1/E2/M 诊断成片"
                                 : (photo.hasCompletedProcessing
                                     ? "保存原图和 AI 成片"
                                     : "保存可恢复原图")
                         )
-                        .disabled(saveState.isSaving || saveState.isCompleted || isExportingDiagnostics)
+                        .disabled(saveState.isSaving || saveState.isCompleted || secondaryWork != nil ||
+                                  (photo.isAlbumImport && !photo.hasCompletedProcessing))
                     }
                 }
                 .foregroundStyle(.white)
@@ -147,6 +153,10 @@ struct PhotoPreviewView: View {
 
                 Spacer()
 
+                if secondaryWork != nil {
+                    Button("取消当前诊断或对照") { secondaryWork?.cancel() }
+                        .buttonStyle(.borderedProminent)
+                }
                 saveStatusPill
 
                 if showsDebugSummary {
@@ -176,6 +186,24 @@ struct PhotoPreviewView: View {
         } message: {
             Text(diagnosticExportError ?? "未知错误")
         }
+        .task(id: previewKey) { await loadPreview() }
+        .onDisappear {
+            secondaryWork?.cancel()
+            preview = nil
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background {
+                secondaryWork?.cancel()
+                preview = nil
+            }
+        }
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            secondaryWork?.cancel()
+            if selectedVersion == .historical { selectedVersion = .odd }
+            historical = nil
+        }
+#endif
         .onAppear {
             if !photo.hasCompletedProcessing {
                 selectedVersion = .original
@@ -237,32 +265,56 @@ struct PhotoPreviewView: View {
         .accessibilityLabel("照片版本")
     }
 
-    private var displayedImage: UIImage? {
-        if isPressingOriginal {
-            return photo.originalImage
-        }
+    private var previewKey: String {
+        let version = isPressingOriginal ? "A" : (selectedStageID ?? selectedVersion.id)
+        return photo.id.uuidString + version + (scenePhase == .background ? "-background" : "")
+    }
 
-        if
-            let selectedStageID,
-            let preview = photo.processingStagePreviews.first(where: { $0.id == selectedStageID })
-        {
-            return UIImage(data: preview.imageData)
+    private var previewBytes: Data? {
+        if isPressingOriginal { return photo.originalImageData }
+        if let selectedStageID {
+            return photo.processingStagePreviews.first(where: { $0.id == selectedStageID })?.imageData
         }
-
         switch selectedVersion {
-        case .original:
-            return photo.originalImage
-        case .edited:
-            return photo.editedImage
-        case .difference:
-            return photo.differenceImage
+        case .original: return photo.originalImageData
+        case .edited: return photo.editedImageData
+        case .difference: return photo.differenceImageData
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
-        case .odd:
-            return photo.editedImage
-        case .historical:
-            return historical.flatMap { UIImage(data: $0.jpeg) }
+        case .odd: return photo.editedImageData
+        case .historical: return historical?.jpeg
 #endif
         }
+    }
+
+    /// Only screen display uses a thumbnail. The export and save paths still
+    /// take exactly the full-resolution encoded payload from CapturedPhoto.
+    @MainActor private func loadPreview() async {
+        guard scenePhase != .background, let bytes = previewBytes, !bytes.isEmpty else { return }
+        let edge = Int(max(UIScreen.main.nativeBounds.width, UIScreen.main.nativeBounds.height))
+        do {
+            let image = try await PhotoWork.run(id: UUID(), source: "preview") {
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+                ODDSessions.mark("display_thumbnail", ["longEdge": String(edge)])
+#endif
+                return Self.thumbnail(bytes, edge: edge)
+            }
+            if !Task.isCancelled { preview = image }
+        } catch is CancellationError { return }
+        catch { preview = nil }
+    }
+
+    nonisolated static func thumbnail(_ data: Data, edge: Int) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: edge,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let src = CGImageSourceCreateWithData(
+            data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary
+        ), let image = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
     }
 
     private var compareHint: String {
@@ -288,9 +340,9 @@ struct PhotoPreviewView: View {
             return "A 原图与 B 正式成片的差异已放大 5 倍；不代表 D 或 M"
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
         case .odd:
-            return "长按查看原图，点历史 B 生成同图对照"
+            return photo.isAlbumImport ? "长按查看原图，保存时仅添加 ODD 成片" : "长按查看原图，点历史 B 生成同图对照"
         case .historical:
-            return "历史 B 仅供比较，右上角保存原图与 ODD 成片"
+            return photo.isAlbumImport ? "历史 B 仅供比较，右上角仅保存 ODD 成片" : "历史 B 仅供比较，右上角保存原图与 ODD 成片"
 #endif
         }
     }
@@ -307,20 +359,24 @@ struct PhotoPreviewView: View {
     // The comparison is lazy and view-local. It cannot replace the edited
     // bytes held by CameraViewModel or create a second Photos transaction.
     private func renderHistory() {
-        guard !renderingHistory, !isExportingDiagnostics, photo.oddEvidence != nil else { return }
+        guard !renderingHistory, !isExportingDiagnostics, !saveState.isSaving, photo.oddEvidence != nil else { return }
+        guard !ODDSessions.constrained else {
+            historyFailure = "内存紧张，稍后再生成对照。"
+            return
+        }
         renderingHistory = true
         historyFailure = nil
         let input = CapturedPhoto(
             id: photo.id, originalImageData: photo.originalImageData,
             capturedAt: photo.capturedAt, skinMask: photo.skinMask
         )
-        Task { @MainActor in
-            defer { renderingHistory = false }
+        secondaryWork = Task { @MainActor in
+            defer { renderingHistory = false; secondaryWork = nil }
             do {
-                historical = try await Task.detached(priority: .userInitiated) {
+                historical = try await PhotoWork.run(id: input.id, source: "history_compare") {
                     let history = try PhotoProcessingPipeline.processShutter(input, useODD: false)
                     return try ODDExport.HistoricalComparison(history)
-                }.value
+                }
                 selectedVersion = .historical
             } catch {
                 historyFailure = error.localizedDescription
@@ -330,22 +386,15 @@ struct PhotoPreviewView: View {
 
     private func exportODD(includePhotos: Bool) {
         guard !renderingHistory, !isExportingDiagnostics, !saveState.isSaving else { return }
-        isExportingDiagnostics = true
-        diagnosticExportError = nil
         let capture = photo
         let status = saveState
         let comparison = historical
-        Task { @MainActor in
-            defer { isExportingDiagnostics = false }
-            do {
-                let url = try await Task.detached(priority: .userInitiated) {
-                    try ODDExport.makeArchive(for: capture, saveState: status, includePhotos: includePhotos,
-                                              historical: comparison)
-                }.value
-                diagnosticArchive = DiagnosticArchiveShareItem(url: url)
-            } catch {
-                diagnosticExportError = error.localizedDescription
+        exportArchive(source: "odd_zip") {
+            if includePhotos && ODDSessions.constrained {
+                throw PhotoProcessingError.qualityValidationFailed("内存紧张，请稍后导出照片，或仅导出数据。")
             }
+            return try ODDExport.makeArchive(for: capture, saveState: status, includePhotos: includePhotos,
+                                             historical: comparison)
         }
     }
 
@@ -378,7 +427,7 @@ struct PhotoPreviewView: View {
                     Text(evidence.confirmedEditedSHA256 == nil
                         ? "FINAL 来自 ODD 预览，尚无相册保存确认。"
                         : "相册已确认保存，FINAL 与送存文件一致。")
-                    Text("含照片时从原图重放 C/D/E。")
+                    Text("含照片时从原图重放 C、D、D-alt 和 E。")
                     Text(historical == nil ? "需要对照可先点「历史 B」。" : "另含同图历史 B 对照，不参与 ODD。")
                 }
                 Text("仅在本机生成。原图可能含位置等信息，请自行选择分享目的地。")
@@ -404,70 +453,52 @@ struct PhotoPreviewView: View {
         return selectedVersion.title(isDiagnosticImport: photo.isDiagnosticImport)
     }
 
-    private func exportDiagnosticBundle() {
-        guard !isExportingDiagnostics else { return }
+    private func exportArchive(source: String, action: @escaping @Sendable () throws -> URL) {
+        guard secondaryWork == nil, !saveState.isSaving else { return }
         isExportingDiagnostics = true
         diagnosticExportError = nil
-        let capturedPhoto = photo
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try DiagnosticBundleExporter().makeArchive(for: capturedPhoto) }
-            DispatchQueue.main.async {
-                isExportingDiagnostics = false
-                switch result {
-                case let .success(url):
-                    diagnosticArchive = DiagnosticArchiveShareItem(url: url)
-                case let .failure(error):
-                    diagnosticExportError = error.localizedDescription
-                }
-            }
+        let id = photo.id
+        secondaryWork = Task { @MainActor in
+            defer { isExportingDiagnostics = false; secondaryWork = nil }
+            do {
+                let url = try await PhotoWork.run(id: id, source: source, action)
+                diagnosticArchive = DiagnosticArchiveShareItem(url: url)
+            } catch is CancellationError { return }
+            catch { diagnosticExportError = error.localizedDescription }
+        }
+    }
+
+    private func exportDiagnosticBundle() {
+        exportArchive(source: "diagnostic_zip") { [photo] in
+            try DiagnosticBundleExporter().makeArchive(for: photo)
         }
     }
 
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE
     private func exportProductionCaptureEvidence() {
-        guard !isExportingDiagnostics else { return }
-        isExportingDiagnostics = true
-        diagnosticExportError = nil
-        let capturedPhoto = photo
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result {
-                try DiagnosticBundleExporter().makeProductionCaptureArchive(for: capturedPhoto)
-            }
-            DispatchQueue.main.async {
-                isExportingDiagnostics = false
-                switch result {
-                case let .success(url):
-                    diagnosticArchive = DiagnosticArchiveShareItem(url: url)
-                case let .failure(error):
-                    diagnosticExportError = error.localizedDescription
-                }
-            }
+        exportArchive(source: "shutter_zip") { [photo] in
+            try DiagnosticBundleExporter().makeProductionCaptureArchive(for: photo)
         }
     }
 
     private func exportRejectedProductionCaptureEvidence() {
-        guard !isExportingDiagnostics else { return }
-        isExportingDiagnostics = true
-        diagnosticExportError = nil
-        let capturedPhoto = photo
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result {
-                try DiagnosticBundleExporter().makeRejectedProductionCaptureArchive(for: capturedPhoto)
-            }
-            DispatchQueue.main.async {
-                isExportingDiagnostics = false
-                switch result {
-                case let .success(url): diagnosticArchive = DiagnosticArchiveShareItem(url: url)
-                case let .failure(error): diagnosticExportError = error.localizedDescription
-                }
-            }
+        exportArchive(source: "rejected_zip") { [photo] in
+            try DiagnosticBundleExporter().makeRejectedProductionCaptureArchive(for: photo)
         }
     }
 #endif
 
+    private var saveMessage: String? {
+        if photo.isAlbumImport {
+            if saveState == .saving { return "正在保存成片…" }
+            if saveState == .saved { return "成片已保存，未重复保存原图。" }
+        }
+        return saveState.message
+    }
+
     @ViewBuilder
     private var saveStatusPill: some View {
-        if let message = saveState.message {
+        if let message = saveMessage {
             Text(message)
                 .font(.callout)
                 .foregroundStyle(saveState.textColor)
@@ -588,7 +619,7 @@ struct PhotoPreviewView: View {
                             selectedStageID = selectedStageID == preview.id ? nil : preview.id
                         } label: {
                             VStack(alignment: .leading, spacing: 5) {
-                                if let image = UIImage(data: preview.imageData) {
+                                if let image = Self.thumbnail(preview.imageData, edge: 246) {
                                     Image(uiImage: image)
                                         .resizable()
                                         .scaledToFill()

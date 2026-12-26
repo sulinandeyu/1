@@ -27,3 +27,9 @@ ODD_PUBLIC void odd_target(const float *a,const float *c,float *goal);
 ODD_PUBLIC void odd_step(const float *a,const float *c,const float *current,const float *goal,
                           const float *prior,float *next);
 ODD_PUBLIC void odd_assess(const float *a,const float *candidate,const float *goal,float *loss);
+
+// PT022-INK. 64 controls (see controls.json); modes 0 and 1 explore
+// measured light hierarchy and material/colour separation. prior must be
+// 64 floats including the ROI. Pass C for current at first, then D.
+ODD_PUBLIC void odd_adapt(int style,int direction,const float *a,const float *c,
+                           const float *current,const float *goal,const float *prior,float *next);

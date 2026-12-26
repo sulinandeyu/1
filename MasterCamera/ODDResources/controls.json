@@ -1,5 +1,5 @@
 {
- "version": "PT021.1",
+ "version": "PT022.1",
  "parameters": [
   "ink_delta",
   "shadow_L",
@@ -52,7 +52,19 @@
   "purple_l",
   "magenta_h",
   "magenta_s",
-  "magenta_l"
+  "magenta_l",
+  "ink_R_delta",
+  "ink_G_delta",
+  "ink_B_delta",
+  "blend1_delta",
+  "blend2_delta",
+  "lut_delta",
+  "ink_first",
+  "curve_delta",
+  "texture_delta",
+  "focus_contrast",
+  "grade_delta",
+  "wheel_delta"
  ],
  "metrics": [
   "p02",
@@ -477,5 +489,21 @@
   "4": "colour_plateau",
   "8": "invalid",
   "16": "gradient_collapse"
+ },
+ "order": {
+  "ink_first": {
+   "when": 1,
+   "swap": [
+    1,
+    2
+   ]
+  }
+ },
+ "units": {
+  "ink_RGB": "add to encoded sRGB ink, 1.0 = 255 codes",
+  "blend1_delta, blend2_delta": "add to first and second blend after ink (if present)",
+  "ink_delta, lut_delta": "add to gain",
+  "curve_delta, texture_delta, grade_delta, wheel_delta": "add to template operator contribution (1 + delta), when present",
+  "focus_contrast": "local L* slope delta about pivot, weighted by focus"
  }
 }

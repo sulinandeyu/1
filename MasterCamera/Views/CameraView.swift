@@ -1,8 +1,14 @@
 import PhotosUI
 import SwiftUI
+import UIKit
 
 struct CameraView: View {
     @StateObject private var viewModel = CameraViewModel()
+    @Environment(\.scenePhase) private var scenePhase
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+    @State private var showHistoricalPicker = false
+    @State private var selectedHistorical: PhotosPickerItem?
+#endif
     @State private var selectedSample: PhotosPickerItem?
     @State private var selectedBatchSamples: [PhotosPickerItem] = []
     @State private var selectedTask2AValidationPair: [PhotosPickerItem] = []
@@ -47,6 +53,15 @@ struct CameraView: View {
         }
         .onAppear(perform: viewModel.onAppear)
         .onDisappear(perform: viewModel.onDisappear)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { viewModel.enteredBackground() }
+            if phase == .active { viewModel.becameActive() }
+        }
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            ODDSessions.pressure()
+        }
+#endif
         .fullScreenCover(item: $viewModel.capturedPhoto) { photo in
             PhotoPreviewView(
                 photo: viewModel.capturedPhoto?.id == photo.id ? (viewModel.capturedPhoto ?? photo) : photo,
@@ -58,67 +73,35 @@ struct CameraView: View {
         .sheet(item: $viewModel.diagnosticBatchArchive) { archive in
             DiagnosticShareSheet(activityItems: [archive.url])
         }
-        .onChange(of: selectedSample) { _, newValue in
-            guard let newValue else { return }
-            Task {
-                defer { selectedSample = nil }
-                do {
-                    guard let data = try await newValue.loadTransferable(type: Data.self) else {
-                        viewModel.reportImportFailure("无法读取所选样片。")
-                        return
-                    }
-                    viewModel.processImportedPhotoData(data)
-                } catch {
-                    viewModel.reportImportFailure("导入样片失败：\(error.localizedDescription)")
-                }
-            }
+        .onChange(of: selectedSample) { _, item in
+            guard let item else { return }
+            selectedSample = nil
+            viewModel.processAlbumItem(item)
         }
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+        .photosPicker(isPresented: $showHistoricalPicker, selection: $selectedHistorical,
+                      matching: .images, preferredItemEncoding: .current)
+        .onChange(of: selectedHistorical) { _, item in
+            guard let item else { return }
+            selectedHistorical = nil
+            viewModel.processHistoricalDiagnostic(item)
+        }
+#endif
         .onChange(of: selectedBatchSamples) { _, newValue in
             guard !newValue.isEmpty else { return }
-            viewModel.processImportedPhotoBatch(newValue)
             selectedBatchSamples = []
+            viewModel.processImportedPhotoBatch(newValue)
         }
-        .onChange(of: selectedTask2AValidationPair) { _, newValue in
-            guard newValue.count == 2 else { return }
-            let pair = newValue
+        .onChange(of: selectedTask2AValidationPair) { _, pair in
+            guard pair.count == 2 else { return }
             selectedTask2AValidationPair = []
-            Task {
-                do {
-                    guard let source = try await pair[0].loadTransferable(type: Data.self),
-                          let target = try await pair[1].loadTransferable(type: Data.self),
-                          !source.isEmpty, !target.isEmpty
-                    else {
-                        viewModel.reportImportFailure("Task 2-A 需要依次选择原图 A 与独立参考 T。")
-                        return
-                    }
-                    viewModel.processTask2AValidation(sourceData: source, targetData: target)
-                } catch {
-                    viewModel.reportImportFailure("Task 2-A A/T 读取失败：\(error.localizedDescription)")
-                }
-            }
+            viewModel.processValidationPair(pair, oracle: false)
         }
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE
-        .onChange(of: selectedPTLearnOraclePair) { _, newValue in
-            guard newValue.count == 2 else { return }
-            let pair = newValue
+        .onChange(of: selectedPTLearnOraclePair) { _, pair in
+            guard pair.count == 2 else { return }
             selectedPTLearnOraclePair = []
-            Task {
-                do {
-                    guard let source = try await pair[0].loadTransferable(type: Data.self),
-                          let target = try await pair[1].loadTransferable(type: Data.self),
-                          !source.isEmpty, !target.isEmpty
-                    else {
-                        viewModel.reportImportFailure("PT-LEARN ORACLE 需要依次选择原图 A 与独立参考 T。")
-                        return
-                    }
-                    viewModel.processPTLearnOracleValidation(
-                        sourceData: source,
-                        targetData: target
-                    )
-                } catch {
-                    viewModel.reportImportFailure("PT-LEARN ORACLE A/T 读取失败：\(error.localizedDescription)")
-                }
-            }
+            viewModel.processValidationPair(pair, oracle: true)
         }
 #endif
     }
@@ -148,6 +131,12 @@ struct CameraView: View {
                 Picker("快门处理引擎", selection: $viewModel.useODD) {
                     Text("ODD 实验").tag(true)
                     Text("历史 B").tag(false)
+                }
+                Button("导入历史诊断样片（不含 ODD）") { showHistoricalPicker = true }
+                if let report = viewModel.interruptedSession {
+                    ShareLink(item: report) {
+                        Label("导出上次中断记录（不含照片）", systemImage: "square.and.arrow.up")
+                    }
                 }
             } label: {
                 Label(viewModel.useODD ? "ODD 实验" : "历史 B", systemImage: "chevron.down")
@@ -266,7 +255,7 @@ struct CameraView: View {
             }
 
             HStack(alignment: .center) {
-                PhotosPicker(selection: $selectedSample, matching: .images) {
+                PhotosPicker(selection: $selectedSample, matching: .images, preferredItemEncoding: .current) {
                     controlButton(icon: "photo.on.rectangle.angled", title: "相册")
                 }
                 .disabled(viewModel.processingState.isProcessing)
@@ -453,6 +442,8 @@ struct CameraView: View {
                 Text(batchProgress?.title ?? state.title)
                     .font(.headline)
 
+                Button("取消处理", role: .cancel, action: viewModel.cancelProcessing)
+                    .buttonStyle(.bordered)
                 Text(batchProgress?.subtitle ?? state.subtitle)
                     .font(.callout)
                     .multilineTextAlignment(.center)

@@ -3,6 +3,9 @@
 // a rail. A black object, an intentional silhouette or a large colour change
 // is not by itself a rendering defect.
 static float sq(float x){return x*x;}
+static float balance(float x,float y){
+    return (x-y)/(fabsf(x)+fabsf(y)+1e-6f);
+}
 static V getPixel(const float *a,const uint8_t *b,int i){
     if(!b)return readCube(a+4*i);
     return (V){b[4*i]/255.f,b[4*i+1]/255.f,b[4*i+2]/255.f};
@@ -111,7 +114,7 @@ int odd_measure(const float *src,const uint8_t *out,int w,int h,const float *box
     return 1;
 }
 
-// PT021-INTENT. Shape an exposure scale from the location of diffuse light,
+// PT022-INTENT. Shape an exposure scale from the location of diffuse light,
 // attention, reflective texture and shadow information in this particular A.
 // The C response supplies toe/shoulder character, not the required brightness.
 void odd_target(const float *a,const float *c,float *g){
@@ -127,20 +130,62 @@ void odd_target(const float *a,const float *c,float *g){
     float space=sqrtf(fmaxf(0,width*gap));
     float lower=(a[1]-a[0])/(gap+1);
     float upper=(a[4]-a[3])/(gap+1);
+    // PT022-INTENT. Express the response of the stock where it actually
+    // produces subject modelling. A dense positive print can give a deep
+    // key even with ample light. If shadows lose their structure or the
+    // paper whites merge, those zones cannot define the light hierarchy.
+    float scene=a[9]-a[10], print=c[9]-c[10];
+    float subject= a[28]>0 ? (a[21]-a[8])/(a[21]+a[8]+1e-6f) : 0;
+    // Bright fields can drown a textured or distinctly coloured subject.
+    // Estimate relief from actual focus structure, not a rule that a
+    // dark foreground must always become darker than its background.
+    float carrier=a[28]>0 ? balance(a[11],a[12]) : 0;
+    float modelling=subject-carrier*scene/(gap+1)+spatial*balance(a[19],a[20]);
+    float depth=(a[29]-a[2])*(1-softness)+scene*modelling;
+    float character=(c[2]-a[2])*(c[4]-c[0])/(1+width+c[4]-c[0]);
+    float lost=c[23]+c[24]+c[26];
+    key=limit(key+depth+character/(1+lost),0,100);
     g[0]=key;
     g[1]=sqrtf(fmaxf(0,key*(key-a[0])))*(1+lower)/(1+2*lower+softness);
     g[2]=sqrtf(fmaxf(0,(100-key)*(a[4]-key)))*(1+upper)/(1+2*upper+softness);
     g[2]*=1-flash;
+    float relit=(c[3]-c[1]-gap)/(gap+width+1);
+    g[1]=limit(g[1]*(1+relit+c[23]-flash),0,key);
+    g[2]=limit(g[2]*(1+relit+c[24]+flash),0,100-key);
     g[3]=sqrtf(fmaxf(0,c[0]*(key-g[1])))*lower/(1+lower);
     g[4]=100-sqrtf(fmaxf(0,(100-c[4])*(100-key-g[2])))*upper/(1+upper);
     float split=a[9]-a[10];
-    g[5]=split+copysignf(sqrtf(fabsf(split))*(spatial*10+softness),split);
-    g[6]=fmaxf(0,c[7]+(a[11]-a[12])*a[28]-c[25]*c[7]);
+    g[5]=split+gap*modelling+(print-scene)*subject;
+    // Budget colour contrast between figure and environment only once.
+    // Distinct chromatic material gets separation via light, not by
+    // compounding global + local + sector saturation on the same subject.
+    float dispersion=0;
+    for(int j=32;j<96;j+=8)
+        dispersion+=a[j]*a[j+6]/(a[31]+1e-6f);
+    g[6]=fmaxf(0,c[7]*(1+dispersion-c[25])-a[28]*carrier*(a[11]-a[12]));
     g[7]=a[8]*sqrtf((space+1)/(gap+1));
     g[8]=a[20]/(a[8]+1.e-5f);
     g[9]=a[19]/(a[8]+1.e-5f);
-    g[10]=a[11]-a[12];g[11]=hypotf(a[13]-a[15],a[14]-a[16]);
+    g[10]=a[28]>0 ? c[11]-c[12]+(subject-carrier)*(a[11]-a[12]) : 0;
+    g[11]=hypotf(a[13]-a[15],a[14]-a[16])*(1-flash)
+         +hypotf(c[13]-c[15],c[14]-c[16])*flash;
 }
+// Least-squares isotonic projection (pool adjacent violators).
+// Already ordered values are returned unchanged, including ties.
+static void orderedFive(float fitted[5]){
+    int count[5]={0},n=0;
+    float levels[5];
+    for(int j=0;j<5;j++){
+        levels[n]=fitted[j];count[n++]=1;
+        while(n>1 && levels[n-1]<levels[n-2]){
+            int left=n-2,right=n-1;
+            levels[left]=(levels[left]*count[left]+levels[right]*count[right])/(count[left]+count[right]);
+            count[left]+=count[right];n--;
+        }
+    }
+    for(int i=0,j=0;i<n;i++)for(int k=0;k<count[i];k++)fitted[j++]=levels[i];
+}
+
 // A step is a physical re-exposure and a redistribution of the remaining
 // errors, not a scale factor on the recipe. The second step uses D pixels.
 void odd_step(const float *a,const float *c,const float *v,const float *g,
@@ -150,7 +195,7 @@ void odd_step(const float *a,const float *c,const float *v,const float *g,
     float range=v[3]-v[1],wanted=g[1]+g[2];
     float mean=(low+mid+high)/3;
     // Local derivative of L* with respect to EV. Reserve the selective
-    // residual for the print curve. Never change the template's ink gain.
+    // residual for the print curve. PT022 models ink before this residual.
     float stops=mean*3/(.69314718f*(v[2]+16));
     float ev=stops/(2+fabsf(v[3]-v[2])/(fabsf(mid)+1));
     if(!prior[27])ev=stops*.5f;
@@ -191,19 +236,7 @@ void odd_step(const float *a,const float *c,const float *v,const float *g,
         }
         fitted[j]=knots[j]+prior[index[j]]+num/fmaxf(1,den);
     }
-    // Pool adjacent inverted knots (least-squares isotonic projection).
-    // An outlier cannot push the remaining, correctly ordered knots up.
-    int count[5]={0},n=0;
-    float levels[5];
-    for(int j=0;j<5;j++){
-        levels[n]=fitted[j];count[n++]=1;
-        while(n>1 && levels[n-1]<levels[n-2]){
-            int left=n-2,right=n-1;
-            levels[left]=(levels[left]*count[left]+levels[right]*count[right])/(count[left]+count[right]);
-            count[left]+=count[right];n--;
-        }
-    }
-    for(int i=0,j=0;i<n;i++)for(int k=0;k<count[i];k++)fitted[j++]=levels[i];
+    orderedFive(fitted);
     for(int j=0;j<5;j++)p[index[j]]=fitted[j]-knots[j];
     p[12]+=100*(g[7]-v[8])/(g[7]+v[8]+1.e-5f);
     // Light colour varies with the shadow/highlight relationship. No skin
@@ -234,7 +267,110 @@ void odd_step(const float *a,const float *c,const float *v,const float *g,
         p[idx+2]+=prominence*(g[5]-(v[9]-v[10]))-stress*(v[j+3]-v[2]);
     }
 }
-// PT021-REVIEW. Independent terms exposed to both hosts. Compare target
+// PT022-INK. Both proposals start from C, then E starts from the measured
+// response of one of them. All numbers in p are cumulative and the input
+// to the next rasterisation is always the source. The estimated effect
+// below allocates the midtone residual only once, it does not stand in for
+// rendering the candidates.
+static float inkLight(Stock s,const float *p,float l){
+    float x=encode(iLab((l+16)/116));
+    V ink={s.ink.x+p[52],s.ink.y+p[53],s.ink.z+p[54]};
+    V v=blend((V){x,x,x},SOFTLIGHT,ink,s.gain+p[0]);
+    return toLab(v).x;
+}
+void odd_adapt(int style,int direction,const float *a,const float *c,
+               const float *v,const float *g,const float *prior,float *next){
+    if(style<0 || style>=12 || direction<0 || direction>1 || !a || !c ||
+       !v || !g || !prior || !next)return;
+    Stock s=stocks[style];
+    float p[64],goal[12],meter[96];
+    memcpy(p,prior,sizeof p);
+    memcpy(goal,g,sizeof goal);
+    memcpy(meter,v,sizeof meter);
+    // Key-light vs material study. The axis depends on the position of
+    // detail, the direction of the light and subject/background separation.
+    float key=balance(a[19],a[20]),extent=a[3]-a[1];
+    float focus=a[28]>0?balance(a[21],a[8]):0;
+    float mass=balance(a[22],a[8]);
+    float relief=(a[29]-a[2])+focus*(a[9]-a[10]);
+    float space=hypotf(a[17],a[18]);
+    float gap=sqrtf(extent)*(fabsf(key)+fabsf(mass))+fabsf(relief)+space*extent;
+    float displacement=direction ? copysignf(gap,a[29]-a[2]+a[9]-a[10])
+                                 : copysignf(gap,c[2]-a[2]);
+    if(!prior[27]){
+        goal[0]=limit(g[0]+displacement,0,100);
+        float span=direction?balance(a[8],a[19]):balance(c[3]-c[1],extent);
+        goal[1]=limit(g[1]+span*gap,0,goal[0]);
+        goal[2]=limit(g[2]+(span-key)*gap,0,100-goal[0]);
+        if(a[28]>0)goal[5]+=copysignf(gap,direction?g[5]:c[9]-c[10])*fabsf(focus);
+        goal[6]=fmaxf(0,g[6]+(direction?g[10]:c[7]-a[7])*fabsf(mass));
+    }
+    float toe=goal[0]-goal[1]-v[1],mid=goal[0]-v[2],shoulder=goal[0]+goal[2]-v[3];
+    float span=balance(goal[1]+goal[2],v[3]-v[1]);
+    float reveal=balance(goal[7],v[8]);
+    float densityError=balance(goal[6],v[7]);
+    float shadow=balance(goal[8],v[20]/(v[8]+1e-5f));
+    float glint=balance(goal[9],v[19]/(v[8]+1e-5f));
+    float hueError=balance(goal[11],hypotf(v[13]-v[15],v[14]-v[16]));
+    // Dark ink affects the toe more than the shoulder. Collect the two
+    // signals with the current LUT/curve evidence, including shadow loss.
+    float inkScale=hypotf(inkLight(s,p,a[2])-a[2],extent);
+    p[0]-=(mid+toe* (1-shadow))/(inkScale+fabsf(mid)+fabsf(toe)+1);
+    p[0]+=v[24]-v[23];
+    if(!prior[27])p[58]=(direction ? key>0 : toe<shoulder);
+    if(c[31]>0){
+        // Opponent colour in the dark pass, anchored in the current
+        // shadow/highlight lighting rather than a prescribed split.
+        float ab=direction?focus:mass;
+        float da=(v[15]-v[13])*hueError+ab*(a[13]-a[15]);
+        float db=(v[16]-v[14])*hueError+ab*(a[14]-a[16]);
+        p[52]+=(da+db*.5f)/100;
+        p[53]-=da/100;
+        p[54]-=db/100;
+        if(s.grade)p[62]+=hueError;
+        if(s.wheel)p[63]+=densityError-v[25];
+    }
+    for(int j=0;j<2;j++){
+        float gain=0;
+        switch(s.mode[j]-1){
+            case MULTIPLY:case SOFTLIGHT:gain=-toe/(extent+fabsf(toe)+1)-v[23];break;
+            case SCREEN:gain=shoulder/(extent+fabsf(shoulder)+1)-v[24];break;
+            case OVERLAY:case HARDLIGHT:gain=span+glint-v[25];break;
+            default:continue;
+        }
+        if((s.mode[j]==1+MULTIPLY || s.mode[j]==1+SOFTLIGHT) && v[23]>0 && v[20]==0)
+            p[55+j]=-s.blend[j];
+        else p[55+j]+=gain;
+    }
+    if(s.lut && c[31]>0)p[57]+=densityError+span-v[25];
+    p[59]+=span*(direction?key:mass);
+    if(s.texture)p[60]+=reveal+(direction?glint:shadow);
+    if(p[10]>0 && p[11]>0)
+        p[61]+=balance(goal[7]*(1+focus),v[21]);
+    for(int j=0;j<5;j++)
+        meter[j]+=inkLight(s,p,a[j])-inkLight(s,prior,a[j]);
+    // PT022-INK: the five differential ink estimates can cross after D
+    // has compressed a low-key image. Project only the predicted meter
+    // onto the ordered SDR L* quantile domain before estimating log-slope.
+    // Never attenuate the ink control or discard an actual pixel reading.
+    orderedFive(meter);
+    for(int j=0;j<5;j++)meter[j]=limit(meter[j],0,100);
+    float adjusted[52];
+    odd_step(a,c,meter,goal,p,adjusted);
+    memcpy(p,adjusted,sizeof adjusted);
+    if(c[31]>0){
+        // Separate common illumination from a highlight/shadow split.
+        // Estimate the illuminant only for positive cross-zone agreement.
+        // The split stays free. No achromatic or skin colour reference.
+        float dot=v[13]*v[15]+v[14]*v[16];
+        float common=fmaxf(0,dot)/(sq(v[7])+fabsf(dot)+1);
+        p[5]-=common*(v[13]+v[15])*.5f;
+        p[6]-=common*(v[14]+v[16])*.5f;
+    }
+    memcpy(next,p,sizeof p);
+}
+
+// PT022-REVIEW. Independent terms exposed to both hosts. Compare target
 // shape, subject separation, material evidence and colour collisions.
 void odd_assess(const float *a,const float *v,const float *g,float *loss){
     float w=g[1]+g[2]+1;
@@ -262,5 +398,14 @@ void odd_assess(const float *a,const float *v,const float *g,float *loss){
     if(v[25]>.5f && loss[4]>.5f)loss[7]+=4;
     if(!isfinite(v[5])||!isfinite(a[5]))loss[7]+=8;
     if(v[26]>.5f)loss[7]+=16;
-    loss[8]=loss[0]+loss[1]+loss[2]+loss[3]+loss[4]+loss[5]+loss[6];
+    // loss[3..4] and the bitmask report digital faults. Do not equate
+    // their absence with a good photograph. For direction and depth,
+    // compare the visible lighting field to the source light direction.
+    float field=hypotf(v[17],v[18]),scene=hypotf(a[17],a[18]);
+    float projection=(v[17]*a[17]+v[18]*a[18])/(scene+1.e-6f);
+    loss[1]+=field-projection;
+    loss[6]+=fabsf(hypotf(v[13]-v[15],v[14]-v[16])-g[11])/(1+g[11]+v[7]);
+    loss[6]+=fabsf(balance(v[7],g[6]));
+    if(a[28]>0)loss[2]+=fabsf(balance(v[21],g[7]*(1+balance(a[21],a[8]))));
+    loss[8]=loss[0]+loss[1]+loss[2]+loss[5]+loss[6];
 }
