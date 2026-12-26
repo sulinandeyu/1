@@ -1774,7 +1774,9 @@ extension CoreImageRendererHostedTests {
             let cg = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
                 bytesPerRow: w*4, space: CGColorSpace(name: CGColorSpace.displayP3)!,
                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
-            let gradient = try XCTUnwrap(CGGradient(colorSpace: cg.colorSpace,
+            let space = try XCTUnwrap(cg.colorSpace)
+            XCTAssertEqual(space.name as String?, CGColorSpace.displayP3 as String)
+            let gradient = try XCTUnwrap(CGGradient(colorSpace: space,
                 colorComponents: [0.17,0.25,0.4,1, 0.81,0.72,0.58,1], locations: [0,1], count: 2))
             cg.drawLinearGradient(gradient, start: .zero, end: CGPoint(x:w,y:h), options: [])
             cg.setFillColor(red: 0.43, green: 0.25, blue: 0.15, alpha: 1)
