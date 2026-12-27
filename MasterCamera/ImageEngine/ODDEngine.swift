@@ -611,7 +611,7 @@ struct ODDEngine {
              "directions": directions.map { $0.record }, "directionSelected": branch]
         }
     }
-    private static func match(_ style: Style, tile: Tile, intent: Intent) throws -> Match {
+    private static func match(_ style: Style, tile: Tile, intent: Intent, refit: Bool = false) throws -> Match {
         let empty = [Float](repeating: 0, count: 96)
         func proof(_ label: String, _ p: [Float]) throws -> Print {
             let choice = Choice(style: style, kind: label, controls: p, atlas: intent.atlas)
@@ -623,6 +623,36 @@ struct ODDEngine {
         let direct = try proof("C",empty)
         func trial(_ direction: Int, _ previous: Print, _ label: String) throws -> Print {
             try ODDSessions.check()
+            // PT023-REFIT. Exhausted the coupled trials. Separate light
+            // and colour experimentally, then remeasure before combining.
+            if refit {
+                var p = previous.choice.controls
+                let axes = label == "E" ? [0,1,2] : (direction == 0 ? [0] : [1,2])
+                let v = previous.regions
+                for axis in axes {
+                    var mass: Float = 0, sum: Float = 0
+                    for j in 0..<5 {
+                        let t = j*8, at = t+1+axis
+                        mass += v[t]
+                        sum += v[t]*(intent.desired[at]-v[at])
+                    }
+                    guard mass > 0 else { continue }
+                    let common = sum/mass
+                    if axis == 0 {
+                        for knot in 1...3 { p[knot] += common }
+                        p[15] = intent.goal[0]
+                        p[27] = 1
+                    } else {
+                        p[4+axis] += common
+                    }
+                    for j in 0..<5 where v[j*8] > 0 {
+                        let at = j*8+1+axis
+                        p[64+5*j+axis] += intent.desired[at]-v[at]-common
+                    }
+                }
+                guard p.allSatisfy({ $0.isFinite }) else { throw InvalidTrial(kind: label) }
+                return try proof(label, p)
+            }
             var prior = previous.choice.controls
             prior.replaceSubrange(8..<12, with: intent.box)
             var next = empty
@@ -855,7 +885,24 @@ struct ODDEngine {
             doc["review"] = attempts
             return try JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys, .withoutEscapingSlashes])
         }
-        for match in matches {
+        // A second search is warranted only after *all* first-pass
+        // templates failed. Keep A, the intent, masks and judging unchanged.
+        for ordinal in 0..<(matches.count * 2) {
+            let retry = ordinal >= matches.count
+            let match: Match
+            if retry {
+                let style = matches[ordinal - matches.count].style
+                try ODDSessions.check()
+                do {
+                    match = try autoreleasepool { try Self.match(style, tile: tile, intent: intent, refit: true) }
+                } catch let error as InvalidTrial {
+                    attempts.append(["refit": style.key, "trial": error.kind, "reject": "nonfinite_controls"])
+                    continue
+                }
+                attempts.append(["refit": style.key, "strategy": "PT023-REFIT", "proofs": match.record])
+            } else {
+                match = matches[ordinal]
+            }
             let i = match.style.id
             guard match.candidates.contains(where: { $0.loss[7] == 0 && Self.improves($0.loss, over:sourceReview) }) else {
                 attempts.append(["retry": match.style.key, "reason": "no_preview_improvement_over_A"])
@@ -966,6 +1013,7 @@ struct ODDEngine {
                     controls[c.kind] = c.controls
                     probes[c.kind] = try Self.probe(tile, c, labels: steps[i], masks: &discard)
                 }
+                doc["solvePass"] = retry ? "PT023-REFIT" : "PT023-SOLVE"
                 doc["template"] = match.style.key
                 doc["templateRecipe"] = recipes[i]
                 doc["sequence"] = steps[i] // base order, actual order per print in probes

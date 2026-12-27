@@ -1763,7 +1763,20 @@ extension CoreImageRendererHostedTests {
         defer { try? FileManager.default.removeItem(at: url) }
         try data.write(to: url)
         try autoreleasepool {
-            let output = try PhotoProcessingPipeline.processAlbumFile(url, id: id)
+            let output: CapturedPhoto
+            do {
+                output = try PhotoProcessingPipeline.processAlbumFile(url, id: id)
+            } catch let error as ODDRejection {
+                if let d = try? JSONSerialization.jsonObject(with: error.record) as? [String: Any] {
+                    print("PT023_REJECT", label, d["goal"] ?? [], d["originalReview"] ?? [])
+                    for r in d["review"] as? [[String: Any]] ?? [] {
+                        if let reason = r["reject"] ?? r["reason"] {
+                            print("PT023_DENIED", label, r["retry"] ?? r["name"] ?? "-", reason)
+                        }
+                    }
+                }
+                throw error
+            }
             XCTAssertEqual(output.id, id)
             XCTAssertTrue(output.isAlbumImport && !output.isDiagnosticImport)
             XCTAssertTrue(output.hasCompletedProcessing)
@@ -1779,6 +1792,9 @@ extension CoreImageRendererHostedTests {
             let record = try XCTUnwrap(output.oddEvidence?.record)
             let doc = try XCTUnwrap(JSONSerialization.jsonObject(with: record) as? [String: Any])
             XCTAssertEqual(doc["engine"] as? String, "PT023.1")
+            let solve = try XCTUnwrap(doc["solvePass"] as? String)
+            XCTAssertTrue(["PT023-SOLVE","PT023-REFIT"].contains(solve))
+            print("PT023_PASS", label, solve, doc["template"] ?? "-", doc["final"] ?? "-")
             XCTAssertEqual(doc["sourceSHA256"] as? String, DiagnosticBundleExporter.sourceSHA256(data))
             XCTAssertEqual(doc["finalSHA256"] as? String, DiagnosticBundleExporter.sourceSHA256(output.editedImageData))
             if label.hasPrefix("loop") {
