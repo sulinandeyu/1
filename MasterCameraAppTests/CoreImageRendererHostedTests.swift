@@ -1951,6 +1951,20 @@ extension CoreImageRendererHostedTests {
         XCTAssertThrowsError(try ODDEngine.verificationPixels(bytes,style:style,controls:Array(p.prefix(96)),block:256))
     }
 
+    func testPT023RefitToneDoesNotFoldAtEitherEnd() {
+        let neutral: [Float] = [0,0,0]
+        let raised = ODDEngine.refitTone(neutral, measured: 15, desired: 83)
+        let lowered = ODDEngine.refitTone(raised, measured: 83, desired: 15)
+        XCTAssertEqual(raised[0], 68, accuracy: 0.0001)
+        for x in lowered { XCTAssertEqual(x,0,accuracy:0.0001) }
+        for target in [Float(0),1,50,99,100] {
+            let p = ODDEngine.refitTone(neutral, measured: 50, desired: target)
+            let y: [Float] = [0,15+p[0],50+p[1],85+p[2],100]
+            XCTAssertEqual(y, y.sorted())
+            XCTAssertEqual(y[2], target, accuracy:0.0001)
+        }
+    }
+
     func testPT023AnonymousFiveAxisOrderAndReverse() {
         let source: [Float] = [1,1,1,0,0,1,1,0,5]
         let better: [Float] = [0,0,1,0,0,0,1,0,2]

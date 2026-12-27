@@ -611,6 +611,22 @@ struct ODDEngine {
              "directions": directions.map { $0.record }, "directionSelected": branch]
         }
     }
+    // A common additive correction at the three inner knots can
+    // cross either endpoint. Compose the measured centre transfer with
+    // the previous curve. Map black and white to themselves, allow the
+    // requested centre anywhere in L*, and never invert a segment.
+    static func refitTone(_ offsets: [Float], measured: Float, desired: Float) -> [Float] {
+        guard measured > 0, measured < 100 else { return offsets }
+        let aim = min(max(desired, 0), 100)
+        let knots: [Float] = [15,50,85]
+        return zip(knots, offsets).map { knot, offset in
+            let x = knot + offset
+            let y = x <= measured
+                ? x * aim / measured
+                : 100 - (100 - x) * (100 - aim) / (100 - measured)
+            return y - knot
+        }
+    }
     private static func match(_ style: Style, tile: Tile, intent: Intent, refit: Bool = false) throws -> Match {
         let empty = [Float](repeating: 0, count: 96)
         func proof(_ label: String, _ p: [Float]) throws -> Print {
@@ -639,7 +655,13 @@ struct ODDEngine {
                     guard mass > 0 else { continue }
                     let common = sum/mass
                     if axis == 0 {
-                        for knot in 1...3 { p[knot] += common }
+                        var center: Float = 0, aim: Float = 0
+                        for j in 0..<5 {
+                            center += v[8*j]*v[8*j+1]
+                            aim += v[8*j]*intent.desired[8*j+1]
+                        }
+                        let offsets = refitTone(Array(p[1...3]), measured: center/mass, desired: aim/mass)
+                        p.replaceSubrange(1...3, with: offsets)
                         p[15] = intent.goal[0]
                         p[27] = 1
                     } else {
