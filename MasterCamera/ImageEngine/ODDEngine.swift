@@ -472,8 +472,31 @@ struct ODDEngine {
         let person = VNGeneratePersonSegmentationRequest()
         person.qualityLevel = .balanced
         person.outputPixelFormat = kCVPixelFormatType_OneComponent8
-        try? handler.perform([person])
-        let people = plane(person.results?.first?.pixelBuffer, w, h)
+        // A 390 x 18000 scroll capture yields a 4 x 224 metering image.
+        // Give segmentation its own upright, square input and restore the
+        // original coordinates. No stretching, cropping or padding of the print.
+        let side = max(w,h)
+        let left = (side-w)/2, top = (side-h)/2
+        var people: [Float] = []
+        if let canvas = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                                  bytesPerRow: side*4, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) {
+            canvas.setFillColor(gray: 0, alpha: 1)
+            canvas.fill(CGRect(x:0,y:0,width:side,height:side))
+            canvas.draw(view, in: CGRect(x:left, y:side-top-h, width:w, height:h))
+            if let image = canvas.makeImage() {
+                let handler = VNImageRequestHandler(cgImage: image, options: [:])
+                try? handler.perform([person])
+                let result = plane(person.results?.first?.pixelBuffer,side,side)
+                if result.count == side*side {
+                    people.reserveCapacity(w*h)
+                    for y in 0..<h {
+                        let offset = (y+top)*side + left
+                        people.append(contentsOf: result[offset..<(offset+w)])
+                    }
+                }
+            }
+        }
         // Used for locating the 1:1 print crop only. Fractional alpha is
         // retained unthresholded for rendering, including hair and clothing.
         var x0 = w, y0 = h, x1 = -1, y1 = -1

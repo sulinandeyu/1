@@ -1828,7 +1828,12 @@ extension CoreImageRendererHostedTests {
     }
 
     func testPT022LargeP3ScreenshotAndPanorama() throws {
-        try import22(makePNG22(3840,2880),3840,2880,"P3PNG")
+        // Keep a phase boundary in the CI log even on a simulator host exit.
+        FileHandle.standardError.write(Data("PT023_TEST begin P3PNG\n".utf8))
+        try autoreleasepool {
+            try import22(makePNG22(3840,2880),3840,2880,"P3PNG")
+        }
+        FileHandle.standardError.write(Data("PT023_TEST P3PNG passed, begin scroll\n".utf8))
         try import22(makePNG22(390,18000),390,18000,"scroll")
     }
 

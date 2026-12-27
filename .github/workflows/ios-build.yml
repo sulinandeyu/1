@@ -11,7 +11,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26-intel
+    runs-on: macos-26
 
     steps:
       - name: Checkout
@@ -34,12 +34,43 @@ jobs:
         run: |
           SIMULATOR_ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for runtime in d["devices"].values() for x in runtime if x.get("isAvailable") and "iPhone" in x.get("name", "")))')
           xcodebuild test \
+            -resultBundlePath "$RUNNER_TEMP/Hosted.xcresult" \
             -project MasterCamera.xcodeproj \
             -scheme MasterCamera \
             -configuration Debug \
             -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
             GIT_COMMIT_SHA="$GITHUB_SHA" \
             CODE_SIGNING_ALLOWED=NO
+
+      - name: Record failing simulator test and app crash frames
+        if: failure()
+        run: |
+          if [ -d "$RUNNER_TEMP/Hosted.xcresult" ]; then
+            xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/Hosted.xcresult" || true
+          fi
+          python3 - <<'PY'
+          from pathlib import Path
+          import json
+          devices = Path.home() / "Library/Developer/CoreSimulator/Devices"
+          for log in devices.glob("*/data/Containers/Data/Application/*/Library/Application Support/*/interrupted.json"):
+              try:
+                  r = json.loads(log.read_bytes())
+                  if r.get("stage"):
+                      print("Interrupted", {k:r.get(k) for k in ("stage","elapsedMS","peakBytes")})
+              except ValueError:
+                  continue
+          directory = Path.home() / "Library/Logs/DiagnosticReports"
+          for report in directory.glob("MasterCamera*.ips"):
+              try:
+                  data = json.loads(report.read_text().split("\n", 1)[1])
+                  print("App exception", data.get("exception"), data.get("termination"))
+                  for thread in data.get("threads", []):
+                      if thread.get("triggered"):
+                          for f in thread.get("frames", [])[:18]:
+                              print(f.get("symbol"), f.get("symbolLocation"))
+              except (ValueError, IndexError):
+                  print("Unrecognized report")
+          PY
 
       - name: Build for iOS Simulator
         run: |
