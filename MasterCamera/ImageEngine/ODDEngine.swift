@@ -7,6 +7,8 @@ import os
 import CryptoKit
 import ImageIO
 import UniformTypeIdentifiers
+import Vision
+import CoreVideo
 
 struct ODDResult {
     let jpeg: Data
@@ -140,13 +142,15 @@ struct ODDEngine {
         }
         func printPixels(_ choice: Choice) throws -> [UInt8] {
             try choice.style.apply(bytes, width: Int(rect.width), height: Int(rect.height),
-                                   x: Int(rect.minX), y: Int(rect.minY), canvas: canvas, parameters: choice.controls)
+                                   x: Int(rect.minX), y: Int(rect.minY), canvas: canvas, parameters: choice.kernel)
         }
     }
     private struct Choice {
         let style: Style
         let kind: String
         let controls: [Float]
+        var atlas: [Float] = []
+        var kernel: [Float] { controls + atlas }
         var name: String { style.title + " " + kind }
         var halo: Int { Int(odd_margin(Int32(style.id))) + (controls[12] == 0 ? 0 : 18) }
     }
@@ -260,6 +264,7 @@ struct ODDEngine {
                               block: Int, consume: (Data) throws -> Void) throws {
         let w = Int(region.width), h = Int(region.height)
         let pad = CGFloat(choice.halo)
+        let kernel = choice.kernel
         var band = Data(count: min(block,h)*w*4)
         for y in stride(from: 0, to: h, by: block) {
             let height = min(block, h-y)
@@ -273,7 +278,7 @@ struct ODDEngine {
                         let outer = core.insetBy(dx: -pad, dy: -pad).intersection(image.extent)
                         let tile = try image.tile(outer)
                         let pixels = try choice.style.apply(tile.bytes, width: Int(outer.width), height: Int(outer.height),
-                            x: Int(outer.minX), y: Int(outer.minY), canvas: image.extent.size, parameters: choice.controls)
+                            x: Int(outer.minX), y: Int(outer.minY), canvas: image.extent.size, parameters: kernel)
                         let left = Int(core.minX-outer.minX), top = Int(core.minY-outer.minY)
                         pixels.withUnsafeBytes { src in
                             for row in 0..<height {
@@ -411,12 +416,141 @@ struct ODDEngine {
         odd_assess(a, v, g, &loss)
         return loss
     }
+
+    // PT023-FIELD · APPLE-VISION-01/02. Both requests see the very same
+    // upright preview as the meter. A segmentation failure removes only the
+    // unavailable plane. Neither scene labels nor face colour select a look.
+    private static let atlasCount = 96 * 96 * 6
+    private struct Observation {
+        let focus: CGRect?
+        let person: [Float]
+        let attention: [Float]
+        let source: String
+    }
+    private static func plane(_ image: CVPixelBuffer?, _ w: Int, _ h: Int) -> [Float] {
+        guard let image, w > 0, h > 0 else { return [] }
+        let width = CVPixelBufferGetWidth(image), height = CVPixelBufferGetHeight(image)
+        let stride = CVPixelBufferGetBytesPerRow(image)
+        let format = CVPixelBufferGetPixelFormatType(image)
+        let floating = format == kCVPixelFormatType_OneComponent32Float
+        guard !CVPixelBufferIsPlanar(image), width > 0, height > 0,
+              floating || format == kCVPixelFormatType_OneComponent8,
+              stride >= width * (floating ? 4 : 1),
+              CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess else { return [] }
+        defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(image) else { return [] }
+        func pixel(_ x: Int, _ y: Int) -> Float {
+            let row = base.advanced(by: y*stride)
+            if floating { return row.assumingMemoryBound(to: Float.self)[x] }
+            return Float(row.assumingMemoryBound(to: UInt8.self)[x])/255
+        }
+        var data = [Float](repeating: 0, count: w*h)
+        for y in 0..<h {
+            let v = max(0,min(Float(height-1),(Float(y)+0.5)*Float(height)/Float(h)-0.5))
+            let j = Int(v), b = min(j+1,height-1)
+            for x in 0..<w {
+                let u = max(0,min(Float(width-1),(Float(x)+0.5)*Float(width)/Float(w)-0.5))
+                let i = Int(u), r = min(i+1,width-1)
+                let a0 = pixel(i,j), b0 = pixel(i,b)
+                let top = a0 + (pixel(r,j)-a0)*(u-Float(i))
+                let bottom = b0 + (pixel(r,b)-b0)*(u-Float(i))
+                let sample = top + (bottom-top)*(v-Float(j))
+                guard sample.isFinite else { return [] }
+                data[y*w+x] = min(1,max(0,sample))
+            }
+        }
+        return data
+    }
+
+    private static func observe(_ view: CGImage) -> Observation {
+        let w = view.width, h = view.height
+        let attention = VNGenerateAttentionBasedSaliencyImageRequest()
+        let handler = VNImageRequestHandler(cgImage: view, options: [:])
+        try? handler.perform([attention])
+        let salience = attention.results?.first
+        let pixels = plane(salience?.pixelBuffer, w, h)
+        let person = VNGeneratePersonSegmentationRequest()
+        person.qualityLevel = .balanced
+        person.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        try? handler.perform([person])
+        let people = plane(person.results?.first?.pixelBuffer, w, h)
+        // Used for locating the 1:1 print crop only. Fractional alpha is
+        // retained unthresholded for rendering, including hair and clothing.
+        var x0 = w, y0 = h, x1 = -1, y1 = -1
+        for i in people.indices where people[i] >= 0.5 {
+            x0 = min(x0,i%w)
+            x1 = max(x1,i%w)
+            y0 = min(y0,i/w)
+            y1 = max(y1,i/w)
+        }
+        if x1 >= x0, y1 >= y0 {
+            let box = CGRect(x: CGFloat(x0)/CGFloat(w), y: CGFloat(y0)/CGFloat(h),
+                             width: CGFloat(x1-x0+1)/CGFloat(w), height: CGFloat(y1-y0+1)/CGFloat(h))
+            return Observation(focus: box, person: people, attention: pixels, source: "Vision.person")
+        }
+        let strongest = salience?.salientObjects?.max { $0.confidence < $1.confidence }
+        var box: CGRect?
+        if let b = strongest?.boundingBox.intersection(CGRect(x:0,y:0,width:1,height:1)), !b.isEmpty {
+            box = CGRect(x:b.minX,y:1-b.maxY,width:b.width,height:b.height)
+        }
+        return Observation(focus: box, person: [], attention: pixels,
+                           source: box == nil ? "absent" : "Vision.attention")
+    }
+
+    private static func zones(_ tile: Tile, _ bytes: [UInt8]?, _ atlas: [Float]) throws -> [Float] {
+        var z = [Float](repeating: 0, count: 40)
+        let w = Int32(tile.rect.width), h = Int32(tile.rect.height)
+        let ok: Int32
+        if let bytes {
+            guard bytes.count == tile.bytes.count else { throw fail("分区输入不一致") }
+            ok = odd_zones(tile.bytes, bytes, w, h, atlas, &z)
+        } else {
+            ok = odd_zones(tile.bytes, nil, w, h, atlas, &z)
+        }
+        guard ok == 1 && z.allSatisfy({ $0.isFinite }) else { throw fail("区域测量无效") }
+        return z
+    }
+
+    // PT023-INTENT. Freeze one source observation before any print is made.
+    private struct Intent {
+        let a, box, atlas, baseline, goal, desired: [Float]
+        func review(_ v: [Float], _ current: [Float]) throws -> [Float] {
+            var loss = [Float](repeating: 0, count: 9)
+            guard odd_review(a,v,goal,baseline,desired,current,&loss) == 1,
+                  loss.allSatisfy({ $0.isFinite }) else { throw ODDEngine.fail("摄影复核结果无效") }
+            return loss
+        }
+    }
+    private static func intent(_ tile: Tile, _ observation: Observation, _ box: [Float]) throws -> Intent {
+        let a = try measure(tile,nil,box)
+        var atlas = [Float](repeating: 0, count: atlasCount)
+        let ok = observation.person.withUnsafeBufferPointer { person in
+            observation.attention.withUnsafeBufferPointer { attention in
+                odd_field(tile.bytes,Int32(tile.rect.width),Int32(tile.rect.height),box,
+                          person.isEmpty ? nil : person.baseAddress,
+                          attention.isEmpty ? nil : attention.baseAddress, &atlas)
+            }
+        }
+        guard ok == 1, atlas.allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 255 && $0.rounded() == $0 })
+        else { throw fail("分区图无效") }
+        let baseline = try zones(tile,nil,atlas)
+        var goal = [Float](repeating: 0, count: 12)
+        var desired = [Float](repeating: 0, count: 40)
+        guard odd_intent(a,baseline,&goal,&desired) == 1, goal.allSatisfy({ $0.isFinite }),
+              desired.allSatisfy({ $0.isFinite }) else { throw fail("摄影意图求解无效") }
+        return Intent(a:a,box:box,atlas:atlas,baseline:baseline,goal:goal,desired:desired)
+    }
+
     private struct Print {
         let choice: Choice
-        let meter: [Float]
-        let loss: [Float]
+        let meter, loss, regions: [Float]
         var record: Record {
-            ["kind": choice.kind, "parameters": choice.controls, "measurement": meter, "assessment": loss]
+            ["kind": choice.kind, "parameters": choice.controls, "measurement": meter,
+             "regions": regions, "assessment": loss]
+        }
+        func asKind(_ label: String) -> Print {
+            let renamed = Choice(style: choice.style, kind: label, controls: choice.controls, atlas: choice.atlas)
+            return Print(choice:renamed,meter:meter,loss:loss,regions:regions)
         }
     }
     private struct Match {
@@ -433,39 +567,33 @@ struct ODDEngine {
              "directions": directions.map { $0.record }, "directionSelected": branch]
         }
     }
-
-    // PT022-INTENT. Render both measured directions against the same A. D is
-    // the eligible direction with smaller expression residual. E is a new
-    // exposure of A using D measurements, never a re-edit of D's pixels.
-    private static func match(_ style: Style, tile: Tile, a: [Float], box: [Float]) throws -> Match {
-        let empty = [Float](repeating: 0, count: 64)
-        let c = Choice(style: style, kind: "C", controls: empty)
-        let base = try measure(tile, tile.printPixels(c), box)
-        var goal = [Float](repeating: 0, count: 12)
-        odd_target(a, base, &goal)
-        let direct = Print(choice: c, meter: base, loss: assess(a, base, goal))
+    private static func match(_ style: Style, tile: Tile, intent: Intent) throws -> Match {
+        let empty = [Float](repeating: 0, count: 96)
+        func proof(_ label: String, _ p: [Float]) throws -> Print {
+            let choice = Choice(style: style, kind: label, controls: p, atlas: intent.atlas)
+            let bytes = try tile.printPixels(choice)
+            let v = try measure(tile, bytes, intent.box)
+            let z = try zones(tile, bytes, intent.atlas)
+            return try Print(choice: choice, meter: v, loss: intent.review(v,z), regions: z)
+        }
+        let direct = try proof("C",empty)
         func trial(_ direction: Int, _ previous: Print, _ label: String) throws -> Print {
             try ODDSessions.check()
             var prior = previous.choice.controls
-            prior.replaceSubrange(8..<12, with: box)
+            prior.replaceSubrange(8..<12, with: intent.box)
             var next = empty
-            odd_adapt(Int32(style.id), Int32(direction), a, base, previous.meter, goal, prior, &next)
-            guard next.allSatisfy({ $0.isFinite }) else { throw InvalidTrial(kind: label) }
-            let choice = Choice(style: style, kind: label, controls: next)
-            let v = try measure(tile, tile.printPixels(choice), box)
-            return Print(choice: choice, meter: v, loss: assess(a,v,goal))
+            let ok = odd_develop(Int32(style.id), Int32(direction), intent.a, direct.meter, previous.meter,
+                                 intent.goal, prior, intent.baseline, intent.desired, previous.regions, &next)
+            guard ok == 1, next.allSatisfy({ $0.isFinite }) else { throw InvalidTrial(kind: label) }
+            return try proof(label, next)
         }
         let branches = try [trial(0, direct, "D0"), trial(1, direct, "D1")]
         let x = branches[0].loss, y = branches[1].loss
         let index = (x[7] == 0) != (y[7] == 0) ? (x[7] == 0 ? 0 : 1) : (x[8] <= y[8] ? 0 : 1)
-        let selected = branches[index]
-        let d = Print(choice: Choice(style: style, kind: "D", controls: selected.choice.controls),
-                      meter: selected.meter, loss: selected.loss)
+        let d = branches[index].asKind("D")
         let e = try trial(index, d, "E")
-        let other = branches[1-index]
-        let alt = Print(choice: Choice(style: style, kind: "D-alt", controls: other.choice.controls),
-                        meter: other.meter, loss: other.loss)
-        return Match(style: style, goal: goal, candidates: [direct,d,e,alt], directions: branches, branch: index)
+        let alt = branches[1-index].asKind("D-alt")
+        return Match(style: style, goal: intent.goal, candidates: [direct,d,e,alt], directions: branches, branch: index)
     }
     private static func maskPNG(_ bytes: Data, w: Int, h: Int) throws -> Data {
         let out = NSMutableData()
@@ -490,8 +618,13 @@ struct ODDEngine {
         let style = choice.style
         var labels = labels
         if choice.controls[58] == 1, labels.count > 2 { labels.swapAt(1,2) }
-        guard choice.controls.count == 64,
-              odd_trace(Int32(style.id), style.table, Int32(style.table.count), choice.controls, 64,
+        if choice.controls.count == 96, choice.controls[95] == 1, labels.count >= 7 {
+            let detail = labels.remove(at: labels.count - 7)
+            labels.insert(detail, at: labels.count - 1)
+        }
+        let kernel = choice.kernel
+        guard choice.controls.count == 96, choice.atlas.count == atlasCount,
+              odd_trace(Int32(style.id), style.table, Int32(style.table.count), kernel, Int32(kernel.count),
                         tile.bytes, &pixels, Int32(w), Int32(h), 0, 0, Int32(w), Int32(h), &rows, &planes) == 1,
               labels.count == Int(rows[0]), labels.count < 40 else { throw fail("执行顺序与模板不符") }
         var stages: [Record] = []
@@ -514,6 +647,10 @@ struct ODDEngine {
         let catalog = try resource("catalog")
         guard let root = try JSONSerialization.jsonObject(with: record) as? Record,
               root["sourceSHA256"] as? String == digest(original),
+              root["engine"] as? String == "PT023.1",
+              let atlas64 = root["regionAtlasPixels"] as? String,
+              let atlasData = Data(base64Encoded: atlas64), atlasData.count == atlasCount,
+              root["regionAtlasSHA256"] as? String == digest(atlasData),
               root["catalogSHA256"] as? String == digest(catalog),
               let key = root["template"] as? String,
               let style = try styles().first(where: { $0.key == key }),
@@ -526,11 +663,12 @@ struct ODDEngine {
         let tile = try Tile(preview, preview.extent)
         var masks: [String: Data]? = [:]
         var files: [String: Data] = [:]
+        let atlas = atlasData.map { Float($0) }
         for k in ["C", "D", "E", "D-alt"] {
-            guard let parameters = controls[k]?.map({ $0.floatValue }), parameters.count == 64 else {
+            guard let parameters = controls[k]?.map({ $0.floatValue }), parameters.count == 96 else {
                 throw fail("候选配方缺失")
             }
-            let choice = Choice(style: style, kind: k, controls: parameters)
+            let choice = Choice(style: style, kind: k, controls: parameters, atlas: atlas)
             let check = try probe(tile, choice, labels: labels, masks: &masks)
             guard check["previewRGBASHA256"] as? String == probes[k]?["previewRGBASHA256"] as? String
             else { throw fail("重放与快门预览不一致") }
@@ -543,23 +681,47 @@ struct ODDEngine {
 
     private struct Review {
         let item: Print
-        let crop: Raster
-        let opinions: [Float]
-        var residual: Float { item.loss[8] }
-        // Prefer a lower measured residual. Vision contributes only among
-        // technically eligible candidates, never rescues a detected technical fault.
-        var order: Float {
-            guard !opinions.isEmpty else { return residual }
-            return residual - opinions.reduce(0,+)/Float(opinions.count)
-        }
     }
-    private static func rank(_ set: [Review]) -> [Review] {
-        let complete = set.allSatisfy { $0.opinions.count == 2 }
-        return set.sorted {
-            let x = complete ? $0.order : $0.residual, y = complete ? $1.order : $1.residual
-            return x == y ? $0.item.choice.name < $1.item.choice.name : x < y
+    // PT023-REVIEW. Same five ordinal, blind comparisons as the workstation.
+    // No stage names, iteration bonus or unclipped-area bonus. Record Vision
+    // separately until it can be calibrated against independent human choices.
+    static func compareProofs(_ losses: [[Float]]) -> (rank: [Int], wins: [Int]) {
+        let axes = [0,1,2,5,6]
+        let metrics = losses.map { row in axes.map { row[$0] } }
+        var wins = [Int](repeating: 0, count: metrics.count)
+        for i in metrics.indices {
+            for j in metrics.indices where j != i {
+                var votes = 0
+                for k in axes.indices {
+                    if metrics[i][k] < metrics[j][k] { votes += 1 }
+                    if metrics[i][k] > metrics[j][k] { votes -= 1 }
+                }
+                wins[i] += votes.signum()
+            }
         }
+        let rank = metrics.indices.sorted { i, j in
+            if wins[i] != wins[j] { return wins[i] > wins[j] }
+            let x = metrics[i].reduce(0,+), y = metrics[j].reduce(0,+)
+            if x != y { return x < y }
+            return metrics[i].lexicographicallyPrecedes(metrics[j])
+        }
+        return (rank,wins)
     }
+    // The majority criterion ignores the size of a change. A proof can
+    // also win by improving multiple axes and reducing aggregate residual.
+    // A never becomes the finished print. Recheck the encoded result too.
+    private static func basis(_ loss: [Float], over source: [Float]) -> String? {
+        let axes = [0,1,2,5,6]
+        let win = axes.filter { loss[$0] < source[$0] }.count
+        let lost = axes.filter { loss[$0] > source[$0] }.count
+        if win > lost { return "axis_majority" }
+        if win >= 2 && loss[8] < source[8] { return "multi_axis_lower_residual" }
+        return nil
+    }
+    static func improves(_ loss: [Float], over source: [Float]) -> Bool {
+        basis(loss,over:source) != nil
+    }
+
     private static func opinions(_ choice: Choice, tile: Tile, crop: Raster) throws -> [Float] {
         let rendered = try Raster(w: Int(tile.rect.width), h: Int(tile.rect.height), data: Data(tile.printPixels(choice)))
         return [ODDVision.aesthetics(try rendered.cgImage()), ODDVision.aesthetics(try crop.cgImage())].compactMap { $0 }
@@ -582,7 +744,8 @@ struct ODDEngine {
         guard let view = Self.context.createCGImage(preview, from: preview.extent, format: .RGBA8, colorSpace: Self.space)
         else { throw Self.fail("预览解码失败") }
         ODDSessions.mark("vision", ["view": "\(view.width)x\(view.height)"])
-        let focus = ODDVision.focus(view)
+        let observation = autoreleasepool { Self.observe(view) }
+        let focus = observation.focus
         let empty = [Float](repeating: 0, count: 4)
         let box: [Float] = focus.map { [Float($0.minX), Float($0.minY), Float($0.width), Float($0.height)] } ?? empty
         let size = image.extent.size
@@ -593,23 +756,34 @@ struct ODDEngine {
         let areas = [roi] + Self.sites(tile, canvas: size, excluding: roi)
         let patches = try areas.map { area in try autoreleasepool { try image.tile(area) } }
         let originals = try patches.map { try Self.measure($0,nil,empty) }
-        let a = try Self.measure(tile,nil,box)
+        let intent = try Self.intent(tile, observation, box)
+        let a = intent.a
+        let sourceReview = try intent.review(a, intent.baseline)
+        let atlas = Data(intent.atlas.map { UInt8($0) })
         let catalog = try Self.resource("catalog")
         guard let recipes = try JSONSerialization.jsonObject(with: catalog) as? [Record],
               let keys = try JSONSerialization.jsonObject(with: Self.resource("controls")) as? Record,
+              keys["version"] as? String == "PT023.1",
+              (keys["parameters"] as? [String])?.count == 96,
               let steps = keys["stages"] as? [[String]], steps.count == 12, recipes.count == 12
         else { throw Self.fail("模板执行合同损坏") }
-        var log = ["PT022 · C 直出 · D 分区双向试印 · E 从 A 重算",
+        var log = ["PT023 · 先观察光色与主体 · C 直出 · D 分区双向试印 · E 从 A 重算",
                    "原生纹理选区 \(areas) · Vision \(String(describing: focus))"]
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE
-        log.append("PT022_INTERNAL_ODD")
+        log.append("PT023_INTERNAL_ODD")
 #endif
         var doc: Record = [
-            "engine": "PT022.1", "sourceSHA256": Self.digest(original), "input": "upright A only",
+            "engine": "PT023.1", "rules": ["PT023-FIELD","PT023-INTENT","PT023-SOLVE","PT023-REVIEW"],
+            "regionAtlasPixels": atlas.base64EncodedString(), "regionAtlasSHA256": Self.digest(atlas),
+            "originalReview": sourceReview, "goal": intent.goal, "humanReview": "pending",
+            "regionSource": intent.baseline, "regionTarget": intent.desired,
+            "hasPersonPlane": !observation.person.isEmpty,
+            "usesAttentionMap": !observation.attention.isEmpty,
+            "sourceSHA256": Self.digest(original), "input": "upright A only",
             "domain": "extended encoded sRGB / D65 Lab, linear EV, sRGB JPEG",
             "size": [Int(size.width), Int(size.height)], "previewSize": [view.width,view.height],
             "catalogSHA256": Self.digest(catalog), "contract": keys, "templates": recipes,
-            "focus": box, "focusType": focus == nil ? "absent" : "Vision.saliency_soft_bounds",
+            "focus": box, "focusType": observation.source,
             "scene": ODDVision.scene(view), "sourceMeasurement": a,
             "nativeAreas": areas.map { [$0.minX, $0.minY, $0.width, $0.height] },
             "nativeOriginals": originals
@@ -620,7 +794,7 @@ struct ODDEngine {
         var invalidTrials: [Record] = []
         for style in try Self.styles().shuffled() {
             do {
-                matches.append(try autoreleasepool { try Self.match(style, tile: tile, a: a, box: box) })
+                matches.append(try autoreleasepool { try Self.match(style, tile: tile, intent: intent) })
             } catch let error as InvalidTrial {
                 invalidTrials.append(["template":style.key, "trial":error.kind, "reason":"nonfinite_controls"])
             }
@@ -639,6 +813,10 @@ struct ODDEngine {
         }
         for match in matches {
             let i = match.style.id
+            guard match.candidates.contains(where: { $0.loss[7] == 0 && Self.improves($0.loss, over:sourceReview) }) else {
+                attempts.append(["retry": match.style.key, "reason": "no_preview_improvement_over_A"])
+                continue
+            }
             var reviews: [Review] = []
             for print in match.candidates.shuffled() {
                 let choice = print.choice
@@ -648,6 +826,7 @@ struct ODDEngine {
                     attempts.append(report)
                     continue
                 }
+                report["comparisonToA"] = Self.basis(print.loss, over:sourceReview) ?? "no_shown_improvement"
                 var native: [[Float]] = []
                 var central: Raster?
                 var destroyed = false
@@ -673,23 +852,32 @@ struct ODDEngine {
                 report["nativeDetailLoss"] = damage/Float(areas.count)
                 report["vision"] = opinion
                 attempts.append(report)
-                reviews.append(Review(item: print, crop: crop, opinions: opinion))
+                reviews.append(Review(item: print))
             }
-            let order = Self.rank(reviews)
-            guard let first = order.first else {
-                attempts.append(["retry": match.style.key, "reason": "no_eligible_proof"])
+            var pool = reviews.map { $0.item.loss }
+            let originalIndex = pool.count
+            pool.append(sourceReview)
+            let codes = reviews.map { $0.item.choice.kind } + ["A"]
+            let shuffled = Array(pool.indices.shuffled())
+            let forward = Self.compareProofs(shuffled.map { pool[$0] })
+            let reverse = Self.compareProofs(shuffled.reversed().map { pool[$0] })
+            let ranked = forward.rank.map { shuffled[$0] }
+            let back = reverse.rank.map { shuffled[shuffled.count - 1 - $0] }
+            let names = ranked.map { codes[$0] }
+            let repeated = back.map { codes[$0] }
+            attempts.append(["template":match.style.key, "blindOrder":shuffled.map { codes[$0] },
+                             "wins":forward.wins, "reverseWins": reverse.wins,
+                             "order":names, "reverseCheck": repeated,
+                             "selection":"five_axis_proxy_no_human_label"])
+            guard ranked.map({pool[$0]}) == back.map({pool[$0]}) else {
+                attempts.append(["retry": match.style.key, "reason": "unstable_order"])
                 continue
             }
-            let rerun: [Review] = try order.prefix(2).reversed().map { r in
-                let next = try Self.opinions(r.item.choice, tile: tile, crop: r.crop)
-                return Review(item: r.item, crop: r.crop, opinions: next)
-            }
-            let names = order.map { $0.item.choice.kind }
-            let repeated = Self.rank(rerun).map { $0.item.choice.kind }
-            attempts.append(["template": match.style.key, "order": names, "reverseCheck": repeated,
-                             "visionRepeat": rerun.map { $0.opinions }])
-            guard first.item.choice.kind == repeated.first else {
-                attempts.append(["retry": match.style.key, "reason": "unstable_order"])
+            let order = ranked.filter {
+                $0 != originalIndex && Self.improves(pool[$0], over:sourceReview)
+            }.map { reviews[$0] }
+            guard !order.isEmpty else {
+                attempts.append(["retry": match.style.key, "reason": "no_eligible_improvement_over_A"])
                 continue
             }
             log.append("反序复核 \(repeated) · 端侧排序 \(names)")
@@ -707,17 +895,24 @@ struct ODDEngine {
                 let result = try Tile(small, small.extent)
                 let actual = result.bytes.map { UInt8(clamping: Int(($0*255).rounded())) }
                 let values = try Self.measure(tile, actual, box)
-                let assessment = Self.assess(a, values, match.goal)
+                let regions = try Self.zones(tile, actual, intent.atlas)
+                let assessment = try intent.review(values, regions)
                 let hash = Self.digest(jpeg)
                 var decision: Record = [
                     "fullJPEG": choice.name, "ms": ms(), "sha256": hash,
-                    "decoded": values, "assessment": assessment
+                    "decoded": values, "regions": regions, "assessment": assessment
                 ]
                 if assessment[7] != 0 {
                     decision["reject"] = "full_jpeg"
                     attempts.append(decision)
                     continue
                 }
+                if !Self.improves(assessment, over:sourceReview) {
+                    decision["reject"] = "encoded_no_improvement_over_A"
+                    attempts.append(decision)
+                    continue
+                }
+                decision["comparisonToA"] = Self.basis(assessment, over:sourceReview)
                 decision["decision"] = "accepted_after_native_and_JPEG_review"
                 attempts.append(decision)
                 var probes: [String: Record] = [:], controls: [String: [Float]] = [:]

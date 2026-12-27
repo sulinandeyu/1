@@ -278,7 +278,7 @@ static float inkLight(Stock s,const float *p,float l){
     V v=blend((V){x,x,x},SOFTLIGHT,ink,s.gain+p[0]);
     return toLab(v).x;
 }
-void odd_adapt(int style,int direction,const float *a,const float *c,
+static void solveInk(int regional,int style,int direction,const float *a,const float *c,
                const float *v,const float *g,const float *prior,float *next){
     if(style<0 || style>=12 || direction<0 || direction>1 || !a || !c ||
        !v || !g || !prior || !next)return;
@@ -297,7 +297,7 @@ void odd_adapt(int style,int direction,const float *a,const float *c,
     float gap=sqrtf(extent)*(fabsf(key)+fabsf(mass))+fabsf(relief)+space*extent;
     float displacement=direction ? copysignf(gap,a[29]-a[2]+a[9]-a[10])
                                  : copysignf(gap,c[2]-a[2]);
-    if(!prior[27]){
+    if(!regional && !prior[27]){
         goal[0]=limit(g[0]+displacement,0,100);
         float span=direction?balance(a[8],a[19]):balance(c[3]-c[1],extent);
         goal[1]=limit(g[1]+span*gap,0,goal[0]);
@@ -358,7 +358,7 @@ void odd_adapt(int style,int direction,const float *a,const float *c,
     float adjusted[52];
     odd_step(a,c,meter,goal,p,adjusted);
     memcpy(p,adjusted,sizeof adjusted);
-    if(c[31]>0){
+    if(!regional && c[31]>0){
         // Separate common illumination from a highlight/shadow split.
         // Estimate the illuminant only for positive cross-zone agreement.
         // The split stays free. No achromatic or skin colour reference.
@@ -408,4 +408,9 @@ void odd_assess(const float *a,const float *v,const float *g,float *loss){
     loss[6]+=fabsf(balance(v[7],g[6]));
     if(a[28]>0)loss[2]+=fabsf(balance(v[21],g[7]*(1+balance(a[21],a[8]))));
     loss[8]=loss[0]+loss[1]+loss[2]+loss[5]+loss[6];
+}
+
+void odd_adapt(int style,int direction,const float *a,const float *c,
+               const float *v,const float *g,const float *prior,float *next){
+    solveInk(0,style,direction,a,c,v,g,prior,next);
 }

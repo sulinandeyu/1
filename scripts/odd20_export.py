@@ -84,7 +84,9 @@ for idx,(key, item) in enumerate(graph.items()):
             if num == 0:
                 loop('$=blend($, SOFTLIGHT, ink, (stock.gain+p[0])*@)')
             else:
-                loop('$=blend($, '+mode.upper()+', (V){'+vec([x/255 for x in rgb])+'}, ('+fmt(amount)+' + p['+str(54+blend_index)+'])*@)')
+                offset=89+3*(blend_index-1)
+                paint=', '.join(fmt(x/255)+'+p['+str(offset+ch)+']' for ch,x in enumerate(rgb))
+                loop('$=blend($, '+mode.upper()+', (V){'+paint+'}, ('+fmt(amount)+' + p['+str(54+blend_index)+'])*@)')
             blend_index += 1
         elif action=='wheel':
             assert not zone and all(k[3]==0 for k in arg)

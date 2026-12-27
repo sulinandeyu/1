@@ -1,5 +1,5 @@
 {
- "version": "PT022.1",
+ "version": "PT023.1",
  "parameters": [
   "ink_delta",
   "shadow_L",
@@ -64,7 +64,39 @@
   "texture_delta",
   "focus_contrast",
   "grade_delta",
-  "wheel_delta"
+  "wheel_delta",
+  "subject_L",
+  "subject_a",
+  "subject_b",
+  "subject_chroma_percent",
+  "subject_contrast",
+  "key_light_L",
+  "key_light_a",
+  "key_light_b",
+  "key_light_chroma_percent",
+  "key_light_contrast",
+  "luminous_L",
+  "luminous_a",
+  "luminous_b",
+  "luminous_chroma_percent",
+  "luminous_contrast",
+  "relief_L",
+  "relief_a",
+  "relief_b",
+  "relief_chroma_percent",
+  "relief_contrast",
+  "ambient_L",
+  "ambient_a",
+  "ambient_b",
+  "ambient_chroma_percent",
+  "ambient_contrast",
+  "layer1_R_delta",
+  "layer1_G_delta",
+  "layer1_B_delta",
+  "layer2_R_delta",
+  "layer2_G_delta",
+  "layer2_B_delta",
+  "local_first"
  ],
  "metrics": [
   "p02",
@@ -189,6 +221,11 @@
    "white_balance_split",
    "focus_and_field",
    "detail",
+   "zone/subject",
+   "zone/key_light",
+   "zone/luminous",
+   "zone/relief",
+   "zone/ambient",
    "display"
   ],
   [
@@ -213,6 +250,11 @@
    "white_balance_split",
    "focus_and_field",
    "detail",
+   "zone/subject",
+   "zone/key_light",
+   "zone/luminous",
+   "zone/relief",
+   "zone/ambient",
    "display"
   ],
   [
@@ -236,6 +278,11 @@
    "white_balance_split",
    "focus_and_field",
    "detail",
+   "zone/subject",
+   "zone/key_light",
+   "zone/luminous",
+   "zone/relief",
+   "zone/ambient",
    "display"
   ],
   [
@@ -259,6 +306,11 @@
    "white_balance_split",
    "focus_and_field",
    "detail",
+   "zone/subject",
+   "zone/key_light",
+   "zone/luminous",
+   "zone/relief",
+   "zone/ambient",
    "display"
   ],
   [
@@ -283,6 +335,11 @@
    "white_balance_split",
    "focus_and_field",
    "detail",
+   "zone/subject",
+   "zone/key_light",
+   "zone/luminous",
+   "zone/relief",
+   "zone/ambient",
    "display"
   ],
   [
@@ -305,6 +362,11 @@
    "white_balance_split",
    "focus_and_field",
    "detail",
+   "zone/subject",
+   "zone/key_light",
+   "zone/luminous",
+   "zone/relief",
+   "zone/ambient",
    "display"
   ],
   [
@@ -329,6 +391,11 @@
    "white_balance_split",
    "focus_and_field",
    "detail",
+   "zone/subject",
+   "zone/key_light",
+   "zone/luminous",
+   "zone/relief",
+   "zone/ambient",
    "display"
   ],
   [
@@ -351,6 +418,11 @@
    "white_balance_split",
    "focus_and_field",
    "detail",
+   "zone/subject",
+   "zone/key_light",
+   "zone/luminous",
+   "zone/relief",
+   "zone/ambient",
    "display"
   ],
   [
@@ -374,6 +446,11 @@
    "white_balance_split",
    "focus_and_field",
    "detail",
+   "zone/subject",
+   "zone/key_light",
+   "zone/luminous",
+   "zone/relief",
+   "zone/ambient",
    "display"
   ],
   [
@@ -398,6 +475,11 @@
    "white_balance_split",
    "focus_and_field",
    "detail",
+   "zone/subject",
+   "zone/key_light",
+   "zone/luminous",
+   "zone/relief",
+   "zone/ambient",
    "display"
   ],
   [
@@ -421,6 +503,11 @@
    "white_balance_split",
    "focus_and_field",
    "detail",
+   "zone/subject",
+   "zone/key_light",
+   "zone/luminous",
+   "zone/relief",
+   "zone/ambient",
    "display"
   ],
   [
@@ -441,6 +528,11 @@
    "white_balance_split",
    "focus_and_field",
    "detail",
+   "zone/subject",
+   "zone/key_light",
+   "zone/luminous",
+   "zone/relief",
+   "zone/ambient",
    "display"
   ]
  ],
@@ -473,22 +565,23 @@
   "light_chroma"
  ],
  "assessment": [
-  "tone",
-  "focus",
+  "light",
+  "separation",
   "material",
   "damaged_edges",
   "density",
-  "endpoints",
+  "spatial_light",
   "colour",
   "fault_bits",
-  "residual"
+  "review"
  ],
  "faultBits": {
   "1": "no_spatial_signal",
   "2": "edge_collapse",
   "4": "colour_plateau",
   "8": "invalid",
-  "16": "gradient_collapse"
+  "16": "gradient_collapse",
+  "32": "regional_structure_collapse"
  },
  "order": {
   "ink_first": {
@@ -497,6 +590,10 @@
     1,
     2
    ]
+  },
+  "local_first": {
+   "when": 1,
+   "move": "detail after zone/ambient"
   }
  },
  "units": {
@@ -504,6 +601,34 @@
   "blend1_delta, blend2_delta": "add to first and second blend after ink (if present)",
   "ink_delta, lut_delta": "add to gain",
   "curve_delta, texture_delta, grade_delta, wheel_delta": "add to template operator contribution (1 + delta), when present",
-  "focus_contrast": "local L* slope delta about pivot, weighted by focus"
+  "focus_contrast": "local L* slope delta about pivot, weighted by focus",
+  "layers": "additive RGB in encoded sRGB on authored blend colour",
+  "zones": "L*, a*, b* deltas, C* percent, slope delta around pivot"
+ },
+ "atlas": {
+  "channels": [
+   "subject",
+   "key_light",
+   "luminous",
+   "relief",
+   "ambient",
+   "guide_L"
+  ],
+  "dimensions": [
+   96,
+   96,
+   6
+  ],
+  "measurements": [
+   "coverage",
+   "L",
+   "a",
+   "b",
+   "chroma",
+   "sigma_L",
+   "edge",
+   "rail"
+  ],
+  "format": "interleaved u8 top-left A"
  }
 }

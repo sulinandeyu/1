@@ -1592,20 +1592,27 @@ extension CoreImageRendererHostedTests {
                 let record = try XCTUnwrap(JSONSerialization.jsonObject(with: evidence.record) as? [String: Any])
                 let keys = try XCTUnwrap(record["replay"] as? [String: [NSNumber]])
                 XCTAssertEqual(Set(keys.keys), ["C", "D", "E", "D-alt"])
-                for params in keys.values { XCTAssertEqual(params.count, 64) }
+                for params in keys.values { XCTAssertEqual(params.count, 96) }
                 let matches = try XCTUnwrap(record["matching"] as? [[String: Any]])
                 XCTAssertEqual(matches.count, 12)
+                let sourceGoal = try XCTUnwrap(record["goal"] as? [NSNumber])
+                XCTAssertEqual(sourceGoal.count, 12)
+                XCTAssertEqual((record["regionSource"] as? [NSNumber])?.count, 40)
+                XCTAssertEqual((record["regionTarget"] as? [NSNumber])?.count, 40)
+                XCTAssertEqual((record["originalReview"] as? [NSNumber])?.count, 9)
                 for row in matches {
+                    XCTAssertEqual(row["goal"] as? [NSNumber], sourceGoal)
                     let proofs = try XCTUnwrap(row["prints"] as? [[String: Any]])
                     XCTAssertEqual(proofs.count, 4)
                     let branches = try XCTUnwrap(row["directions"] as? [[String: Any]])
                     XCTAssertEqual(branches.count, 2)
                     for entry in branches {
-                        XCTAssertEqual((entry["parameters"] as? [NSNumber])?.count, 64)
+                        XCTAssertEqual((entry["parameters"] as? [NSNumber])?.count, 96)
                         XCTAssertEqual((entry["measurement"] as? [NSNumber])?.count, 96)
                     }
                     for proof in proofs {
                         XCTAssertEqual((proof["measurement"] as? [NSNumber])?.count, 96)
+                        XCTAssertEqual((proof["regions"] as? [NSNumber])?.count, 40)
                     }
                 }
                 let review = try XCTUnwrap(record["review"] as? [[String: Any]])
@@ -1633,7 +1640,15 @@ extension CoreImageRendererHostedTests {
         )
         let metadata = try oddFiles(preview, .idle, photos: false)
         XCTAssertEqual(Set(metadata.keys), Set(["record.json", "manifest.json", "trace.txt"]))
-        XCTAssertEqual(metadata["record.json"], preview.oddEvidence?.record)
+        let exported = try XCTUnwrap(metadata["record.json"])
+        let redacted = try XCTUnwrap(JSONSerialization.jsonObject(with: exported) as? [String: Any])
+        var unredacted = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(preview.oddEvidence?.record)) as? [String: Any])
+        let encoded = try XCTUnwrap(unredacted.removeValue(forKey: "regionAtlasPixels") as? String)
+        let atlas = try XCTUnwrap(Data(base64Encoded: encoded))
+        XCTAssertEqual(atlas.count, 96*96*6)
+        XCTAssertEqual(redacted["regionAtlasSHA256"] as? String, DiagnosticBundleExporter.sourceSHA256(atlas))
+        XCTAssertNil(redacted["regionAtlasPixels"])
+        XCTAssertEqual(redacted as NSDictionary, unredacted as NSDictionary)
         let pending = try XCTUnwrap(JSONSerialization.jsonObject(
             with: XCTUnwrap(metadata["manifest.json"])
         ) as? [String: Any])
@@ -1673,10 +1688,17 @@ extension CoreImageRendererHostedTests {
         XCTAssertEqual(files["A." + DiagnosticBundleExporter.imageFileExtension(bytes)], bytes)
         XCTAssertEqual(files["FINAL.jpg"], preview.editedImageData)
         XCTAssertEqual(files["FINAL.jpg"], sent.last)
-        XCTAssertEqual(files["record.json"], metadata["record.json"])
+        XCTAssertEqual(files["record.json"], preview.oddEvidence?.record)
+        XCTAssertEqual(pending["includesRegionAtlas"] as? Bool, false)
+        XCTAssertEqual(pending["recordSHA256"] as? String, DiagnosticBundleExporter.sourceSHA256(exported))
         let confirmed = try XCTUnwrap(JSONSerialization.jsonObject(
             with: XCTUnwrap(files["manifest.json"])
         ) as? [String: Any])
+        XCTAssertEqual(confirmed["includesRegionAtlas"] as? Bool, true)
+        let replayName = try XCTUnwrap(redacted["final"] as? String) + ".jpg"
+        let replayJPEG = try XCTUnwrap(files[replayName])
+        XCTAssertEqual(confirmed["replayWinnerSHA256"] as? String, DiagnosticBundleExporter.sourceSHA256(replayJPEG))
+        XCTAssertEqual(confirmed["replayWinnerMatchesPayloadBytes"] as? Bool, replayJPEG == sent.last)
         XCTAssertEqual(confirmed["finalCommitConfirmed"] as? Bool, true)
         XCTAssertEqual(confirmed["sourceSHA256"] as? String, DiagnosticBundleExporter.sourceSHA256(bytes))
         XCTAssertEqual(confirmed["confirmedPhotosPayloadSHA256"] as? String,
@@ -1756,7 +1778,7 @@ extension CoreImageRendererHostedTests {
             XCTAssertTrue((info[kCGImagePropertyProfileName] as? String ?? "").lowercased().contains("srgb"))
             let record = try XCTUnwrap(output.oddEvidence?.record)
             let doc = try XCTUnwrap(JSONSerialization.jsonObject(with: record) as? [String: Any])
-            XCTAssertEqual(doc["engine"] as? String, "PT022.1")
+            XCTAssertEqual(doc["engine"] as? String, "PT023.1")
             XCTAssertEqual(doc["sourceSHA256"] as? String, DiagnosticBundleExporter.sourceSHA256(data))
             XCTAssertEqual(doc["finalSHA256"] as? String, DiagnosticBundleExporter.sourceSHA256(output.editedImageData))
             if label.hasPrefix("loop") {
@@ -1790,7 +1812,7 @@ extension CoreImageRendererHostedTests {
     }
 
     func testPT022Full12MPAnd48MPAlbumJPEG() throws {
-        for (w,h,label) in [(4032,3024,"jpeg12"),(8064,6048,"jpeg48")] {
+        for (w,h,label) in [(4032,3024,"jpeg12"),(5712,4284,"jpeg24"),(8064,6048,"jpeg48")] {
             let bytes = try autoreleasepool { try productionJPEG(width: w,height: h,variant: .warmAccent) }
             try import22(bytes,w,h,label)
         }
@@ -1836,6 +1858,58 @@ extension CoreImageRendererHostedTests {
         for (l,r) in zip(whole,strip) { maxError = max(maxError,abs(Int(l)-Int(r))) }
         print("PT022_TILE_MAX_LSB",maxError)
         XCTAssertLessThanOrEqual(maxError,1)
+    }
+
+    func testPT023FieldAffectsOnlyItsSourceRegionAcrossTileBoundaries() throws {
+        let bytes = try productionJPEG(width: 757,height: 527,variant: .warmAccent)
+        let style = try XCTUnwrap(ODDEngine.styles().first)
+        var p = [Float](repeating: 0,count: 96 + 96*96*6)
+        p[12] = 10
+        p[15] = 50
+        p[95] = 1
+        // A soft central vertical stripe crossing tile boundaries. A constant
+        // guide makes interpolation independent of chart colours.
+        for i in 0..<(96*96) {
+            let width = abs(i%96-48)
+            p[96+i*6] = Float(max(0,min(255,16*(24-width))))
+            p[96+i*6+5] = 127
+        }
+        let base = try ODDEngine.verificationPixels(bytes,style:style,controls:p,block:768)
+        p[64] = 17
+        let whole = try ODDEngine.verificationPixels(bytes,style:style,controls:p,block:768)
+        let strip = try ODDEngine.verificationPixels(bytes,style:style,controls:p,block:256)
+        XCTAssertEqual(whole.count,757*527*4)
+        XCTAssertEqual(whole.count,strip.count)
+        var maxError = 0, affected = 0, outside = 0
+        for i in whole.indices {
+            maxError = max(maxError,abs(Int(whole[i])-Int(strip[i])))
+            let x = i/4%757
+            if whole[i] != base[i] {
+                if x < 100 || x >= 657 { outside += 1 }
+                if x > 350 && x < 410 { affected += 1 }
+            }
+        }
+        print("PT023_TILE",maxError,affected,outside)
+        XCTAssertLessThanOrEqual(maxError,1)
+        XCTAssertGreaterThan(affected,0)
+        XCTAssertEqual(outside,0)
+        XCTAssertThrowsError(try ODDEngine.verificationPixels(bytes,style:style,controls:Array(p.prefix(96)),block:256))
+    }
+
+    func testPT023AnonymousFiveAxisOrderAndReverse() {
+        let source: [Float] = [1,1,1,0,0,1,1,0,5]
+        let better: [Float] = [0,0,1,0,0,0,1,0,2]
+        let worse: [Float] = [1,2,2,0,0,3,2,0,10]
+        let direct = ODDEngine.compareProofs([source,better,worse])
+        let reverse = ODDEngine.compareProofs([worse,better,source])
+        XCTAssertTrue(ODDEngine.improves(better, over:source))
+        XCTAssertFalse(ODDEngine.improves(worse, over:source))
+        XCTAssertFalse(ODDEngine.improves(source, over:source))
+        XCTAssertTrue(ODDEngine.improves([0,1.1,1.1,0,0,0,1.1,0,3.3], over:source))
+        XCTAssertFalse(ODDEngine.improves([0,1.1,1.1,0,0,1.1,1.1,0,4.4], over:source))
+        XCTAssertEqual(direct.rank,[1,0,2])
+        XCTAssertEqual(direct.wins,Array(reverse.wins.reversed()))
+        XCTAssertEqual(direct.rank,reverse.rank.map { 2 - $0 })
     }
 
     func testPT022Sequential30FileImports() throws {

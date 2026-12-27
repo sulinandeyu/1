@@ -27,7 +27,7 @@ case 0: { // silver
         Mask m=t.mask[i];
         t.weight[i]=ramp(m.L, 68.0f, 28.0f);
     }
-    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], MULTIPLY, (V){0.30196078431372547f, 0.4745098039215686f, 0.49019607843137253f}, (0.41f + p[55])*t.weight[i]);
+    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], MULTIPLY, (V){0.30196078431372547f+p[89], 0.4745098039215686f+p[90], 0.49019607843137253f+p[91]}, (0.41f + p[55])*t.weight[i]);
     mark(t,0,t.weight);
     convert(t, 1);
     static const Segment segments[]={
@@ -66,7 +66,7 @@ case 0: { // silver
         Mask m=t.mask[i];
         t.weight[i]=ramp(m.peak, 5.0f, 24.0f) * ramp(m.L, 40.0f, 79.0f);
     }
-    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SCREEN, (V){0.8392156862745098f, 0.9372549019607843f, 1.0f}, (0.26f + p[56])*t.weight[i]);
+    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SCREEN, (V){0.8392156862745098f+p[92], 0.9372549019607843f+p[93], 1.0f+p[94]}, (0.26f + p[56])*t.weight[i]);
     mark(t,0,t.weight);
     return 0;
 }
@@ -95,7 +95,7 @@ case 1: { // honey
         Mask m=t.mask[i];
         t.weight[i]=ramp(m.y, 480.0f, 875.0f) * ramp(m.C, 36.0f, 6.0f);
     }
-    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SOFTLIGHT, (V){0.01568627450980392f, 0.023529411764705882f, 0.03137254901960784f}, (0.91f + p[55])*t.weight[i]);
+    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SOFTLIGHT, (V){0.01568627450980392f+p[89], 0.023529411764705882f+p[90], 0.03137254901960784f+p[91]}, (0.91f + p[55])*t.weight[i]);
     mark(t,0,t.weight);
     convert(t, 1);
     for (int i=0; i<t.n; ++i) {
@@ -111,7 +111,7 @@ case 1: { // honey
         Mask m=t.mask[i];
         t.weight[i]=ramp(fabsf(remainderf(m.H-42.0f, 360)), 39.0f, 13.0f) * ramp(m.C, 4.0f, 27.0f) * ramp(m.L, 36.0f, 72.0f);
     }
-    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SCREEN, (V){0.9882352941176471f, 0.7725490196078432f, 0.34901960784313724f}, (0.12f + p[56])*t.weight[i]);
+    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SCREEN, (V){0.9882352941176471f+p[92], 0.7725490196078432f+p[93], 0.34901960784313724f+p[94]}, (0.12f + p[56])*t.weight[i]);
     mark(t,0,t.weight);
     return 0;
 }
@@ -149,7 +149,7 @@ case 2: { // pine
         Mask m=t.mask[i];
         t.weight[i]=ramp(m.peak, 5.0f, 24.0f) * ramp(m.L, 40.0f, 79.0f);
     }
-    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], OVERLAY, (V){0.8588235294117647f, 0.8745098039215686f, 0.5176470588235295f}, (0.34f + p[55])*t.weight[i]);
+    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], OVERLAY, (V){0.8588235294117647f+p[89], 0.8745098039215686f+p[90], 0.5176470588235295f+p[91]}, (0.34f + p[55])*t.weight[i]);
     mark(t,0,t.weight);
     return 0;
 }
@@ -180,7 +180,7 @@ case 3: { // arc
         Mask m=t.mask[i];
         t.weight[i]=ramp(fabsf(remainderf(m.H-18.0f, 360)), 41.0f, 15.0f) * ramp(m.C, 6.0f, 28.0f) * ramp(m.L, 21.0f, 69.0f);
     }
-    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SCREEN, (V){1.0f, 0.4549019607843137f, 0.19607843137254902f}, (0.19f + p[55])*t.weight[i]);
+    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SCREEN, (V){1.0f+p[89], 0.4549019607843137f+p[90], 0.19607843137254902f+p[91]}, (0.19f + p[55])*t.weight[i]);
     mark(t,0,t.weight);
     convert(t, 1);
     for (int i=0; i<t.n; ++i) {
@@ -226,7 +226,7 @@ case 4: { // slate
         Mask m=t.mask[i];
         t.weight[i]=ramp(fabsf(remainderf(m.H-18.0f, 360)), 41.0f, 15.0f) * ramp(m.C, 6.0f, 28.0f);
     }
-    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], OVERLAY, (V){0.8f, 0.6470588235294118f, 0.5058823529411764f}, (0.32f + p[55])*t.weight[i]);
+    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], OVERLAY, (V){0.8f+p[89], 0.6470588235294118f+p[90], 0.5058823529411764f+p[91]}, (0.32f + p[55])*t.weight[i]);
     mark(t,0,t.weight);
     return 0;
 }
@@ -282,7 +282,7 @@ case 6: { // haze
         Mask m=t.mask[i];
         t.weight[i]=ramp(m.y, 635.0f, 120.0f) * ramp(m.L, 40.0f, 79.0f);
     }
-    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], MULTIPLY, (V){0.5607843137254902f, 0.6313725490196078f, 0.7137254901960784f}, (0.52f + p[55])*t.weight[i]);
+    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], MULTIPLY, (V){0.5607843137254902f+p[89], 0.6313725490196078f+p[90], 0.7137254901960784f+p[91]}, (0.52f + p[55])*t.weight[i]);
     mark(t,0,t.weight);
     convert(t, 1);
     for (int i=0; i<t.n; ++i) {
@@ -328,7 +328,7 @@ case 7: { // linen
         Mask m=t.mask[i];
         t.weight[i]=ramp(m.L, 56.0f, 18.0f);
     }
-    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SOFTLIGHT, (V){0.2901960784313726f, 0.43137254901960786f, 0.4745098039215686f}, (0.37f + p[55])*t.weight[i]);
+    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SOFTLIGHT, (V){0.2901960784313726f+p[89], 0.43137254901960786f+p[90], 0.4745098039215686f+p[91]}, (0.37f + p[55])*t.weight[i]);
     mark(t,0,t.weight);
     return 0;
 }
@@ -362,7 +362,7 @@ case 8: { // saffron
         Mask m=t.mask[i];
         t.weight[i]=ramp(m.peak, 5.0f, 24.0f) * ramp(m.L, 40.0f, 79.0f);
     }
-    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SCREEN, (V){1.0f, 0.7647058823529411f, 0.5058823529411764f}, (0.13f + p[55])*t.weight[i]);
+    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], SCREEN, (V){1.0f+p[89], 0.7647058823529411f+p[90], 0.5058823529411764f+p[91]}, (0.13f + p[55])*t.weight[i]);
     mark(t,0,t.weight);
     return 0;
 }
@@ -433,7 +433,7 @@ case 10: { // ember
         Mask m=t.mask[i];
         t.weight[i]=ramp(fabsf(remainderf(m.H-42.0f, 360)), 39.0f, 13.0f) * ramp(m.C, 4.0f, 27.0f);
     }
-    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], HARDLIGHT, (V){0.9647058823529412f, 0.6078431372549019f, 0.27058823529411763f}, (0.23f + p[55])*t.weight[i]);
+    for (int i=0; i<t.n; ++i) t.p[i]=blend(t.p[i], HARDLIGHT, (V){0.9647058823529412f+p[89], 0.6078431372549019f+p[90], 0.27058823529411763f+p[91]}, (0.23f + p[55])*t.weight[i]);
     mark(t,0,t.weight);
     return 0;
 }

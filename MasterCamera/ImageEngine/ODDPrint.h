@@ -33,3 +33,12 @@ ODD_PUBLIC void odd_assess(const float *a,const float *candidate,const float *go
 // 64 floats including the ROI. Pass C for current at first, then D.
 ODD_PUBLIC void odd_adapt(int style,int direction,const float *a,const float *c,
                            const float *current,const float *goal,const float *prior,float *next);
+
+// PT023.1 — masks are generated once in oriented A coordinates. Append
+// the integral atlas (96*96*6 values in [0,255]) to 96 controls for print.
+// The C ABI never retains a pointer owned by the caller.
+ODD_PUBLIC int odd_field(const float *src,int w,int h,const float *focus,const float *person,const float *salience,float *atlas);
+ODD_PUBLIC int odd_zones(const float *src,const uint8_t *out,int w,int h,const float *atlas,float *zones);
+ODD_PUBLIC int odd_intent(const float *a,const float *zonesA,float *g,float *desired);
+ODD_PUBLIC int odd_develop(int style,int direction,const float *a,const float *c,const float *v,const float *g,const float *prior,const float *zonesA,const float *desired,const float *zonesCurrent,float *next);
+ODD_PUBLIC int odd_review(const float *a,const float *v,const float *g,const float *zonesA,const float *desired,const float *zonesCurrent,float *loss);

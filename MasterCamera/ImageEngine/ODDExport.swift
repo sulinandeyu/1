@@ -66,7 +66,16 @@ enum ODDExport {
             guard receipt.captureID == photo.id, receipt.sha256 == originalHash else { throw ExportError.mismatch }
         }
 
-        var files = ["record.json": evidence.record, "trace.txt": Data(evidence.trace.utf8)]
+        // The field contains a downscaled guide of A. Keep only its digest
+        // in a data-only archive, even after an interrupted or rejected edit.
+        var exportedRecord = evidence.record
+        if !includePhotos && record["regionAtlasPixels"] != nil {
+            var metadata = record
+            metadata.removeValue(forKey: "regionAtlasPixels")
+            exportedRecord = try JSONSerialization.data(withJSONObject: metadata,
+                options: [.sortedKeys, .withoutEscapingSlashes])
+        }
+        var files = ["record.json": exportedRecord, "trace.txt": Data(evidence.trace.utf8)]
         files["memory-session.json"] = evidence.memorySession
         files["memory-save.json"] = evidence.saveSession
         for (key, bytes) in ODDSessions.extraRecords(for: photo.id) { files[key] = bytes }
@@ -89,7 +98,8 @@ enum ODDExport {
         manifest["captureID"] = photo.id.uuidString
         manifest["capturedAt"] = ISO8601DateFormatter().string(from: photo.capturedAt)
         manifest["sourceSHA256"] = originalHash
-        manifest["recordSHA256"] = sha(evidence.record)
+        manifest["recordSHA256"] = sha(exportedRecord)
+        manifest["includesRegionAtlas"] = includePhotos && record["regionAtlasPixels"] != nil
         manifest["diagnostics"] = evidence.diagnostics
         manifest["resultLabel"] = evidence.name
         manifest["includesPhotos"] = includePhotos
@@ -144,6 +154,10 @@ enum ODDExport {
                 )
                 let candidates: Set<String> = ["C.jpg", "D.jpg", "D-alt.jpg", "E.jpg"]
                 guard candidates.isSubset(of: replay.keys) else { throw ExportError.incompleteReplay }
+                guard let winner = record["final"] as? String, candidates.contains(winner + ".jpg"),
+                      let replayJPEG = replay[winner + ".jpg"] else { throw ExportError.incompleteReplay }
+                manifest["replayWinnerSHA256"] = sha(replayJPEG)
+                manifest["replayWinnerMatchesPayloadBytes"] = replayJPEG == final
                 for name in replay.keys.sorted() {
                     let isMask = name.hasPrefix("masks/") && name.hasSuffix(".png")
                         && !name.contains("..") && !name.contains("\\")

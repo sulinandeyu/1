@@ -295,6 +295,7 @@ static void exposure(Tile t,float ev){
 }
 
 #include "ODDStyles.inc"
+#include "ODDField.inc"
 
 int odd_margin(int style){
     return style>=0 && style<12 ? margins[style] : -1;
@@ -302,12 +303,14 @@ int odd_margin(int style){
 static uint8_t byte(float x){return (uint8_t)nearbyintf(limit(x,0,1)*255);}
 int odd_trace(int style,const float *table,int count,const float *p,int np,
               const float *src,uint8_t *out,int w,int h,int x0,int y0,int W,int H,float *trace,uint8_t *outMasks){
-    if(!p || !src || !out || (np!=13 && np!=52 && np!=64) || odd_margin(style)<0)return 0;
+    if(!p || !src || !out || (np!=13 && np!=52 && np!=64 && np!=96 && np!=96+FIELD_SIZE) || odd_margin(style)<0)return 0;
     if(w<1 || h<1 || (int64_t)w*h>4194304 || x0<0 || y0<0 || W<w || H<h || x0>W-w || y0>H-h)return 0;
     if((style==5 || style==7 || style==9 || style==11) && (!table || count!=33*33*33*3))return 0;
     for(int i=0;i<np;i++)if(!isfinite(p[i]))return 0;
-    float recipe[64]={0};
-    memcpy(recipe,p,np*sizeof(float));
+    const float *atlas=np==96+FIELD_SIZE?p+96:NULL;
+    float recipe[96]={0};
+    memcpy(recipe,p,(np<96?np:96)*sizeof(float));
+    if((recipe[95]!=0 && recipe[95]!=1) || (!atlas && np>=96 && memcmp(recipe+64,(float[25]){0},25*sizeof(float))))return 0;
     p=recipe;
     if(p[58]!=0 && p[58]!=1)return 0;
     int n=w*h,ok=1;
@@ -378,8 +381,10 @@ int odd_trace(int style,const float *table,int count,const float *p,int np,
             q.y+=p[20]*k;q.z+=p[21]*k;t.p[i]=q;
         }
         mark(t,1,t.weight);
+        if(np>=96 && p[95])local23(t,p,atlas,x0,y0,W,H);
         if(p[12])detail(t,1,3,9,5,p[12]/100,NULL);
         mark(t,1,NULL);
+        if(np>=96 && !p[95])local23(t,p,atlas,x0,y0,W,H);
         convert(t,0);lab=0;
         if(p[27])for(int i=0;i<n;i++)t.p[i]=display(t.p[i]);
         mark(t,0,NULL);
@@ -421,3 +426,4 @@ int odd_print(int style,const float *table,int count,const float *p,int np,
     return odd_trace(style,table,count,p,np,src,out,w,h,x0,y0,W,H,NULL,NULL);
 }
 #include "ODDFeedback.inc"
+#include "ODDIntent.inc"
