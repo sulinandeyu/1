@@ -232,7 +232,7 @@ static int sector(float h){
     while(k<7 && h>=centers[k+1])++k;
     return k;
 }
-static V hueEdit(V x,const float *p){
+static V hueEdit(V x,const float *p,int regional){
     float hi=fmaxf(x.x,fmaxf(x.y,x.z)),lo=fminf(x.x,fminf(x.y,x.z));
     if(hi==lo)return x;
     float h=hue(x);
@@ -246,8 +246,19 @@ static V hueEdit(V x,const float *p){
     float width=1-fabsf(2*L-1);
     // Outside sRGB, width can vanish while chroma is finite. Extend HSL
     // at the gamut boundary without folding extended RGB into the cube.
-    float v=L+q.z*.01f*span/fmaxf(width,span);
-    if(lo>=0 && hi<=1 && width>0 && v>=0 && v<=1)span*=(1-fabsf(2*v-1))/width;
+    float v;
+    if(regional){
+        // PT023-HSL. The chromatic basis must go continuously to zero
+        // at the achromatic singularity, including black and white.
+        // For an extended colour keep the excess span outside the
+        // bounded HSL cone while moving its in-gamut intersection.
+        v=L+q.z*.01f*span;
+        float oldWidth=fmaxf(0,width),newWidth=fmaxf(0,1-fabsf(2*v-1));
+        span+=(newWidth-oldWidth)*(span/fmaxf(span,oldWidth));
+    }else{
+        v=L+q.z*.01f*span/fmaxf(width,span);
+        if(lo>=0 && hi<=1 && width>0 && v>=0 && v<=1)span*=(1-fabsf(2*v-1))/width;
+    }
     float amp=span*.5f*(1+q.y/100),angle=(h+q.x)/60;
     return (V){channel(v,amp,angle),channel(v,amp,angle+4),channel(v,amp,angle+2)};
 }
@@ -267,6 +278,21 @@ static V display(V x){
     if(lo<0)s=fminf(s,y/(y-lo));
     if(hi>1)s=fminf(s,(1-y)/(hi-y));
     return mix((V){y,y,y},x,s);
+}
+
+// PT023-SDR. Extended RGB can contain large negative channel values.
+// Project only unrepresentable colours. The neutral axis must be located
+// using linear light, not a weighted sum of signed display codes.
+static V printSDR(V x){
+    if(x.x>=0&&x.x<=1&&x.y>=0&&x.y<=1&&x.z>=0&&x.z<=1)return x;
+    V v={decode(x.x),decode(x.y),decode(x.z)};
+    float l=.212639f*v.x+.71516865f*v.y+.07219232f*v.z;
+    float y=limit(l,0,1),s=1;
+    float lo=fminf(v.x,fminf(v.y,v.z)),hi=fmaxf(v.x,fmaxf(v.y,v.z));
+    if(lo<0)s=fminf(s,y/(y-lo));
+    if(hi>1)s=fminf(s,(1-y)/(hi-y));
+    V p=mix((V){y,y,y},v,s);
+    return (V){encode(p.x),encode(p.y),encode(p.z)};
 }
 
 // PT022-INK. Deltas are relative to the individual operator or additive
@@ -339,7 +365,7 @@ int odd_trace(int style,const float *table,int count,const float *p,int np,
             t.p[i]=q;
         }
         mark(t,0,NULL);
-        for(int i=0;i<n;i++)t.p[i]=hueEdit(t.p[i],p+28);
+        for(int i=0;i<n;i++)t.p[i]=hueEdit(t.p[i],p+28,np>=96);
         mark(t,0,NULL);
         convert(t,1);
         for(int i=0;i<n;i++)t.p[i].x=p[15]+(t.p[i].x-p[15])*expf(p[14]);
@@ -386,7 +412,7 @@ int odd_trace(int style,const float *table,int count,const float *p,int np,
         mark(t,1,NULL);
         if(np>=96 && !p[95])local23(t,p,atlas,x0,y0,W,H);
         convert(t,0);lab=0;
-        if(p[27])for(int i=0;i<n;i++)t.p[i]=display(t.p[i]);
+        if(p[27])for(int i=0;i<n;i++)t.p[i]=np>=96?printSDR(t.p[i]):display(t.p[i]);
         mark(t,0,NULL);
     }else{
 

@@ -1837,6 +1837,40 @@ extension CoreImageRendererHostedTests {
         try import22(makePNG22(390,18000),390,18000,"scroll")
     }
 
+    func testPT023P3OffsetLastRowWithAllOrientations() throws {
+        let data = try makePNG22(163,109)
+        let src = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData,nil))
+        let cg = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src,0,nil))
+        let p3 = try XCTUnwrap(CGColorSpace(name: CGColorSpace.extendedSRGB))
+        let context = CIContext(options: [.cacheIntermediates:false])
+        for tag in 1...8 {
+            let raw = NSMutableData()
+            let dest = try XCTUnwrap(CGImageDestinationCreateWithData(raw,"public.tiff" as CFString,1,nil))
+            CGImageDestinationAddImage(dest,cg,[kCGImagePropertyOrientation:tag] as CFDictionary)
+            XCTAssertTrue(CGImageDestinationFinalize(dest))
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(raw as Data as CFData,nil))
+            let attrs = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any])
+            XCTAssertEqual((attrs[kCGImagePropertyOrientation] as? Int) ?? 1, tag)
+            let ref = CIImage(cgImage:cg).oriented(forExifOrientation:Int32(tag))
+            let region = CGRect(x:ref.extent.width-71,y:ref.extent.height-61,width:71,height:61)
+            let values = try ODDEngine.verificationInput(raw as Data,region:region)
+            var expected = [Float](repeating:0,count:71*61*4)
+            let refImage = try XCTUnwrap(context.createCGImage(ref,
+                from:CGRect(x:region.minX,y:0,width:71,height:61),format:.RGBAh,colorSpace:p3))
+            try expected.withUnsafeMutableBytes { buffer in
+                let info: CGBitmapInfo = [.floatComponents, .byteOrder32Little,
+                    CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)]
+                let canvas = try XCTUnwrap(CGContext(data:buffer.baseAddress,width:71,height:61,
+                    bitsPerComponent:32,bytesPerRow:71*16,space:p3,bitmapInfo:info.rawValue))
+                canvas.draw(refImage,in:CGRect(x:0,y:0,width:71,height:61))
+            }
+            XCTAssertEqual(values.count,expected.count)
+            let peak = zip(values,expected).reduce(Float.zero) { max($0,abs($1.0-$1.1)) }
+            print("PT023_P3_CORNER",tag,peak)
+            XCTAssertLessThanOrEqual(peak,2.0/255)
+        }
+    }
+
     func testPT022RotationAndOverlappingTiles() throws {
         let base = try productionJPEG(width: 757,height: 527,variant: .warmAccent)
         let src = try XCTUnwrap(CGImageSourceCreateWithData(base as CFData, nil))

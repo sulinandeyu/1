@@ -1,5 +1,7 @@
 {
  "version": "PT023.1",
+ "revision": "PT023-RESPONSE-2",
+ "colorDomain": "HSL lightness points per unit encoded chroma, continuous extended span. Adaptive SDR projection along linear D65 luminance.",
  "parameters": [
   "ink_delta",
   "shadow_L",

@@ -140,6 +140,29 @@ struct ODDEngine {
             }
             bytes = rgba
         }
+        // PT023-TILE. A subimage may still expose the parent row stride.
+        // Never import its last (possibly partial) row as an IOSurface.
+        // Draw the oriented source straight into owned, tightly packed
+        // Float32 rows. Quartz clips to this tile before applying the CTM.
+        init(decoded: CGImage, region: CGRect, extent: CGRect, transform: CGAffineTransform) throws {
+            self.rect = CGRect(origin: .zero, size: region.size)
+            self.canvas = region.size
+            let width = Int(region.width), height = Int(region.height)
+            var pixels = [Float](repeating: 0, count: width * height * 4)
+            try pixels.withUnsafeMutableBytes { buffer in
+                let flags: CGBitmapInfo = [.floatComponents, .byteOrder32Little,
+                    CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)]
+                guard let destination = CGContext(data: buffer.baseAddress, width: width, height: height,
+                    bitsPerComponent: 32, bytesPerRow: 16*width, space: ODDEngine.extended,
+                    bitmapInfo: flags.rawValue) else { throw ODDEngine.fail("分块浮点画布不可用") }
+                destination.setBlendMode(.copy)
+                destination.interpolationQuality = .none
+                destination.translateBy(x: -region.minX, y: region.maxY-extent.height)
+                destination.concatenate(transform)
+                destination.draw(decoded, in: CGRect(x:0,y:0,width:decoded.width,height:decoded.height))
+            }
+            self.bytes = pixels
+        }
         func printPixels(_ choice: Choice) throws -> [UInt8] {
             try choice.style.apply(bytes, width: Int(rect.width), height: Int(rect.height),
                                    x: Int(rect.minX), y: Int(rect.minY), canvas: canvas, parameters: choice.kernel)
@@ -161,10 +184,15 @@ struct ODDEngine {
         let c = Choice(style: style, kind: "test", controls: controls)
         return try printArea(frame, frame.extent, c, block: block).data
     }
+#if DEBUG
+    static func verificationInput(_ bytes: Data, region: CGRect) throws -> [Float] {
+        try Frame(bytes).tile(region).bytes
+    }
+#endif
     static func clearCaches() { context.clearCaches() }
 
-    // PT022-MEM. A single ImageIO decode. Crop *before* creating a CI image so
-    // no full-frame GPU texture, including for panoramas, enters the context.
+    // PT022-MEM. A single ImageIO decode. Only the thumbnail goes through
+    // a CI raster. Full resolution uses a tile-size Quartz destination.
     private final class Frame {
         let source: CGImageSource
         let orientation: Int32
@@ -235,26 +263,19 @@ struct ODDEngine {
             ODDSessions.mark("decoded", ["bitmap": "\(decoded.bytesPerRow)x\(decoded.height)",
                 "decodedBPC": "\(decoded.bitsPerComponent)", "decodedSpace": decoded.colorSpace?.name as String? ?? "unknown"])
         }
+        // Calculate the EXIF transform from bounds only. No source pixels
+        // or full-size intermediate bitmap are required for this operation.
+        private lazy var drawTransform: CGAffineTransform = {
+            let bounds = CGRect(origin: .zero, size: dimensions)
+            let plane = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: bounds)
+            return plane.orientationTransform(forExifOrientation: orientation)
+        }()
+
         func tile(_ upright: CGRect) throws -> Tile {
             try decode()
-            let x = upright.minX, y = upright.minY, w = upright.width, h = upright.height
-            let r = dimensions.width, b = dimensions.height
-            let rect: CGRect
-            switch orientation {
-            case 2: rect = CGRect(x: r-x-w, y: y, width: w, height: h)
-            case 3: rect = CGRect(x: r-x-w, y: b-y-h, width: w, height: h)
-            case 4: rect = CGRect(x: x, y: b-y-h, width: w, height: h)
-            case 5: rect = CGRect(x: y, y: x, width: h, height: w)
-            case 6: rect = CGRect(x: y, y: b-x-w, width: h, height: w)
-            case 7: rect = CGRect(x: r-y-h, y: b-x-w, width: h, height: w)
-            case 8: rect = CGRect(x: r-y-h, y: x, width: h, height: w)
-            default: rect = upright
-            }
-            guard let cg = full?.cropping(to: rect) else { throw ODDEngine.fail("无法读取原图区域") }
-            let image = CIImage(cgImage: cg).oriented(forExifOrientation: orientation)
-            let local = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
-            guard local.extent.size == upright.size else { throw ODDEngine.fail("分块旋转失败") }
-            return try Tile(local, local.extent)
+            guard let decoded = full, !upright.isEmpty, extent.contains(upright),
+                  upright == upright.integral else { throw ODDEngine.fail("分块坐标无效") }
+            return try Tile(decoded: decoded, region: upright, extent: extent, transform: drawTransform)
         }
     }
 

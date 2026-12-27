@@ -44,7 +44,9 @@ int odd_intent(const float *a,const float *z,float *g,float *d){
             +ladder*(light*(1-grain)-glint*beam);
     // Long tails need room; a compressed midscale borrows from unoccupied
     // toe/shoulder space. Keep the range ordered even for extended colours.
-    float haze=a[0]/(1+a[7]+a[0])*areaReliability(b);
+    // Estimate a diffuse veil from the ambient plane, not the level
+    // of a lit backdrop. Colour and shadow texture can be real reflectance.
+    float haze=a[0]*areaReliability(b)/(1+b[4]+b[5]+a[0]);
     // Treat ambient blockage as a spatial fill problem when bright
     // competing light occupies a separate part of the frame.
     float diffuse=areaReliability(b)*(b[1]-a[2])/(1+span);
@@ -61,7 +63,9 @@ int odd_intent(const float *a,const float *z,float *g,float *d){
     // Compensate for a raised key in the shadow toe. Do not lift a
     // black floor simply because the illuminated midrange needs fill.
     float occlusion=(a[2]-a[1])/(1+a[2]-a[0]);
-    left+=occlusion*(g[0]-a[2]);
+    // A falling key is not a fill. Fit its toe from the measured
+    // deep range instead of subtracting the key change a second time.
+    if (g[0]>a[2]) left+=occlusion*(g[0]-a[2]);
     float right=(a[3]-a[2])*(1+breadth)+head*balance(a[8],a[19]);
     right-=luminousContrast*brightField*gap;
 
@@ -108,7 +112,12 @@ int odd_intent(const float *a,const float *z,float *g,float *d){
         p[1]=limit(x[1]+exposure+lightL[j],0,100);
         for(int i=2;i<=3;i++)p[i]=x[i]+cast[j]*(k[i]-(j==0?s[i]:b[i]));
         p[4]=fmaxf(0,x[4]*(1+saturation[j]));
+        // Redistribute texture away from the flat light source and
+        // toward the structured plane when a source competes for attention.
+        float detailNeed=balance(lamp[1],r[1])*areaReliability(lamp);
         float form=balance(x[6],a[8])*balance(ladder,gap)+texture*balance(x[5],a[6]);
+        if(j==3)form+=detailNeed;
+        if(j==2)form-=detailNeed;
         p[5]=x[5]*expf(form);p[6]=x[6]*expf(form+balance(g[7],a[8]));
     }
     return finiteVector(g,12)&&finiteVector(d,40);
@@ -133,6 +142,17 @@ int odd_develop(int style,int dir,const float *a,const float *c,const float *v,c
     goal[6]=fmaxf(0,g[6]+(dir?(d[28]-r[4]):(d[12]-k[4]))*key);
     memcpy(p,prior,96*sizeof(float));
     solveInk(1,style,dir,a,c,v,goal,prior,p);
+    // PT023-RESPONSE. Model the authored curve and the global log slope
+    // as two contributors to the SAME exposure range. An ink print with a
+    // steep S bend and a negative requested slope must not steepen that
+    // same S bend because the brightest part of the scene is featureless.
+    float leverage=balance(c[3]-c[1],a[3]-a[1]);
+    float change=p[14]-prior[14];
+    float bending=balance(c[2]-c[1],c[3]-c[2]);
+    float bendDemand=balance(goal[1],goal[2])-balance(v[2]-v[1],v[3]-v[2]);
+    float scale=change*leverage+bendDemand*bending;
+    p[59]=prior[59]+scale;
+    p[14]-=scale*leverage;
     // A real mask replaces the old Gaussian spot; do not pay for the
     // same correction twice. Its coordinates remain in the evidence.
     p[7]=p[18]=p[19]=p[20]=p[21]=p[61]=0;
@@ -165,7 +185,9 @@ int odd_develop(int style,int dir,const float *a,const float *c,const float *v,c
         float separation=(y[1]-x[1])-delta[0];
         // Separate residual shift from local contrast. Offset layers are
         // fitted to relative illumination, not to a second exposure error.
-        float support=balance(y[1],g[0]);
+        float support=(x[1]-pivot)/(1+v[3]-v[1]);
+        // The estimated common curve acts at the *current* zone location.
+        // Subtract its differential shift, including the pivot.
         separation-=support*((goal[1]+goal[2])-(v[3]-v[1]));
         // Model the common contrast change before assigning any local slope.
         float slope=balance(y[5],x[5]*expf(p[14]-prior[14]))*balance(x[6],v[8])
@@ -192,11 +214,25 @@ int odd_develop(int style,int dir,const float *a,const float *c,const float *v,c
         // colour axis. No named colour or scene selects a fixed angle.
         float offset=balance(k[4],lamp[4])*balance(k[1],b[1]);
         float neighbour=balance(a[32+(h+1)%8*8],a[32+(h+7)%8*8]);
-        p[idx]+=bandWidth*chromaticShare*(angle*balance(v[j+3],v[2])-neighbour*offset);
+        // Compare colours at their actual measured support. An empty or
+        // clipped band is not evidence for rotating towards its centre.
+        float drift=prior[27] ? v[j+1]-c[j+1] : 0;
+        p[idx]=prior[idx]+chromaticShare*(bandWidth*(angle*balance(v[j+3],v[2])-neighbour*offset)
+                                           -drift);
         float density=balance(goal[6],v[7]);
         float lightRole=balance(v[j+3],v[2]);
-        p[idx+1]+=100*(focus*area*balance(d[4],s[4])+density*balance(v[j+2],v[31]));
-        p[idx+2]+=focus*surface*area+lightRole*light*key;
+        // Resolve density against the field that actually contains the band.
+        // A channel on a rail is not proof of texture loss (sun, neon).
+        float body=(v[j+3]-v[2])/(1+v[4]-v[0]);
+        float high=balance(d[20],lamp[4]),low=balance(d[36],b[4]);
+        float relation=balance(v[j+7],v[8])*balance(d[28],r[4]);
+        p[idx+1]=prior[idx+1]+100*(focus*area*balance(d[4],s[4])
+            +density*balance(v[j+2],v[31])+body*(high-low)+relation);
+        // Keep rail occupancy in the fault audit, not as a sign for L.
+        // A clipped sun and a dark coloured surface can both hit a rail.
+        float prevRole=(c[j+3]-c[2])-(v[j+3]-v[2]);
+        p[idx+2]=prior[idx+2]+focus*surface*area+lightRole*light*key+
+                 chromaticShare*prevRole;
     }
     return finiteVector(p,96);
 }
@@ -236,8 +272,12 @@ int odd_review(const float *a,const float *v,const float *g,const float *z,const
         float sal=relation/range+modelling+balance(x[p+4],x[q+4]);
         float want=desired/range+balance(d[p+6],d[q+6])+balance(d[p+4],d[q+4]);
         hierarchy+=weight*fabsf(sal-want);
-        space+=weight*(fabsf(relation-desired)/range+
-            fabsf(balance(colorSpan(x+p,x+q),colorSpan(d+p,d+q))));
+        // Space measures the light-colour vector and the gradient of
+        // surface modelling. It casts no second vote for brightness.
+        float da=(x[p+2]-x[q+2])-(d[p+2]-d[q+2]);
+        float db=(x[p+3]-x[q+3])-(d[p+3]-d[q+3]);
+        space+=weight*(hypotf(da,db)/(1+d[p+4]+d[q+4])+
+            fabsf(balance(x[p+5],x[q+5])-balance(d[p+5],d[q+5])));
     }
     float w=fmaxf(1.e-6f,weights);
     loss[0]=form/w+fabsf(balance(v[3]-v[1],g[1]+g[2]));
