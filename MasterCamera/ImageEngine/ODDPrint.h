@@ -42,3 +42,16 @@ ODD_PUBLIC int odd_zones(const float *src,const uint8_t *out,int w,int h,const f
 ODD_PUBLIC int odd_intent(const float *a,const float *zonesA,float *g,float *desired);
 ODD_PUBLIC int odd_develop(int style,int direction,const float *a,const float *c,const float *v,const float *g,const float *prior,const float *zonesA,const float *desired,const float *zonesCurrent,float *next);
 ODD_PUBLIC int odd_review(const float *a,const float *v,const float *g,const float *zonesA,const float *desired,const float *zonesCurrent,float *loss);
+
+// PT024-IDENTITY. Filter a semantic plane using independent top-left
+// normalized detections. Each row is x,y,width,height,kind,confidence.
+// kind: 0 competing class, 1 human, 2 face. No face edits or skin mask.
+ODD_PUBLIC int odd_identity(float *people,int w,int h,const float *detections,int count,float *stats6);
+ODD_PUBLIC int odd_scene(const float *src,int w,int h,const float *atlas,float *features32);
+
+// PT024. Intent is frozen from A. targets and solve diagnostics never enter the jury.
+ODD_PUBLIC int odd_brief(const float *a,const float *z,const float *scene,float *goal,float *desired);
+ODD_PUBLIC int odd_joint(int style,const float *table,int count,int branch,const float *src,
+    const uint8_t *originalPrint,const uint8_t *previous,int w,int h,const float *atlas,const float *a,const float *z,
+    const float *goal,const float *desired,const float *prior,float *controls,float *diagnostics);
+ODD_PUBLIC int odd_blind(const float *src,const uint8_t *print,int w,int h,float *result);

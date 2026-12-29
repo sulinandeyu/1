@@ -1613,6 +1613,20 @@ extension CoreImageRendererHostedTests {
                     for proof in proofs {
                         XCTAssertEqual((proof["measurement"] as? [NSNumber])?.count, 96)
                         XCTAssertEqual((proof["regions"] as? [NSNumber])?.count, 40)
+                        XCTAssertEqual((proof["fit"] as? [NSNumber])?.count, 9)
+                        let response = try XCTUnwrap(proof["joint"] as? [NSNumber])
+                        if proof["kind"] as? String == "C" {
+                            XCTAssertTrue(response.isEmpty)
+                        } else {
+                            XCTAssertEqual(response.count, 64)
+                            XCTAssertTrue(response.allSatisfy { $0.doubleValue.isFinite })
+                            XCTAssertGreaterThan(response[2].intValue, 0)
+                            for j in 0..<5 {
+                                for k in 0..<5 {
+                                    XCTAssertEqual(response[4+j*5+k], response[4+k*5+j])
+                                }
+                            }
+                        }
                     }
                 }
                 let review = try XCTUnwrap(record["review"] as? [[String: Any]])
@@ -1768,10 +1782,10 @@ extension CoreImageRendererHostedTests {
                 output = try PhotoProcessingPipeline.processAlbumFile(url, id: id)
             } catch let error as ODDRejection {
                 if let d = try? JSONSerialization.jsonObject(with: error.record) as? [String: Any] {
-                    print("PT023_REJECT", label, d["goal"] ?? [], d["originalReview"] ?? [])
+                    print("PT024_REJECT", label, d["goal"] ?? [], d["originalReview"] ?? [])
                     for r in d["review"] as? [[String: Any]] ?? [] {
                         if let reason = r["reject"] ?? r["reason"] {
-                            print("PT023_DENIED", label, r["retry"] ?? r["name"] ?? "-", reason)
+                            print("PT024_DENIED", label, r["retry"] ?? r["name"] ?? "-", reason)
                         }
                     }
                 }
@@ -1791,10 +1805,10 @@ extension CoreImageRendererHostedTests {
             XCTAssertTrue((info[kCGImagePropertyProfileName] as? String ?? "").lowercased().contains("srgb"))
             let record = try XCTUnwrap(output.oddEvidence?.record)
             let doc = try XCTUnwrap(JSONSerialization.jsonObject(with: record) as? [String: Any])
-            XCTAssertEqual(doc["engine"] as? String, "PT023.1")
+            XCTAssertEqual(doc["engine"] as? String, "PT024.1")
             let solve = try XCTUnwrap(doc["solvePass"] as? String)
-            XCTAssertTrue(["PT023-SOLVE","PT023-REFIT"].contains(solve))
-            print("PT023_PASS", label, solve, doc["template"] ?? "-", doc["final"] ?? "-")
+            XCTAssertTrue(["PT024-SOLVE","PT024-REFIT"].contains(solve))
+            print("PT024_PASS", label, solve, doc["template"] ?? "-", doc["final"] ?? "-")
             XCTAssertEqual(doc["sourceSHA256"] as? String, DiagnosticBundleExporter.sourceSHA256(data))
             XCTAssertEqual(doc["finalSHA256"] as? String, DiagnosticBundleExporter.sourceSHA256(output.editedImageData))
             if label.hasPrefix("loop") {
@@ -1830,7 +1844,48 @@ extension CoreImageRendererHostedTests {
     func testPT022Full12MPAnd48MPAlbumJPEG() throws {
         for (w,h,label) in [(4032,3024,"jpeg12"),(5712,4284,"jpeg24"),(8064,6048,"jpeg48")] {
             let bytes = try autoreleasepool { try productionJPEG(width: w,height: h,variant: .warmAccent) }
+            print("PT024_INPUT", label, DiagnosticBundleExporter.sourceSHA256(bytes))
             try import22(bytes,w,h,label)
+        }
+    }
+
+    func testPT024PairedStripesMatchSerialAcrossAllStyles() throws {
+        // Odd height and width, partial edge tiles, non-zero halo and actual
+        // spatial controls. Both paths must read A in global coordinates.
+        let bytes = try productionJPEG(width: 591, height: 673, variant: .roadVehicle)
+        let styles = try ODDEngine.styles()
+        XCTAssertEqual(styles.count, 12)
+        var p = [Float](repeating: 0, count: 96 + 96*96*6)
+        p[12] = 14
+        p[15] = 49
+        p[64] = -11
+        p[68] = 0.24
+        p[71] = 8
+        for i in 0..<(96*96) {
+            p[96+i*6] = Float(i / 96) * 2
+            p[96+i*6+1] = Float(i % 96) * 2
+            p[96+i*6+5] = 153
+        }
+        for style in styles {
+            p[95] = Float(style.id % 2)
+            let start = ProcessInfo.processInfo.systemUptime
+            let serial = try ODDEngine.verificationPixels(bytes, style: style, controls: p, block: 512)
+            let second = ProcessInfo.processInfo.systemUptime
+            let paired = try ODDEngine.verificationPixels(bytes, style: style, controls: p, block: 512, paired: true)
+            let finish = ProcessInfo.processInfo.systemUptime
+            XCTAssertEqual(serial.count, 591*673*4)
+            XCTAssertEqual(serial.count, paired.count)
+            var maximum = 0
+            var changed = 0
+            if serial != paired {
+                for (x, y) in zip(serial, paired) where x != y {
+                    maximum = max(maximum, abs(Int(x) - Int(y)))
+                    changed += 1
+                }
+            }
+            print("PT024_STRIPE", style.key, "peakLSB", maximum, "channels", changed,
+                  "serialMS", Int((second-start)*1000), "pairedMS", Int((finish-second)*1000))
+            XCTAssertLessThanOrEqual(maximum, 1, style.key)
         }
     }
 
@@ -1965,6 +2020,66 @@ extension CoreImageRendererHostedTests {
         }
     }
 
+    func testPT024CrossPlatformPublicPhotoObservation() throws {
+        // CC0, only fetched by the experiment workflow. Never bundled.
+        // Absence of network evidence is a skip, never a positive observation.
+        let root = URL(fileURLWithPath:#filePath).deletingLastPathComponent()
+        var count = 0
+        for key in [
+            "d932077a647d244161f45caf8cd8e828e5bfdd1d38f1c3945533974cd4d42fc1",
+            "29994190cdefdfc80a9a3349849eae1cf372140da924bfb471898330019462c0",
+            "b0ada1189bed9c95fa3cf3e907e326c31f5a8723c75e0c45665b909b5f2ba9a0",
+        ] {
+            let file = root.appendingPathComponent(key+".jpg")
+            guard FileManager.default.fileExists(atPath:file.path) else { continue }
+            let data = try Data(contentsOf:file)
+            XCTAssertEqual(DiagnosticBundleExporter.sourceSHA256(data),key)
+            let record: Data
+            do {
+                record = try ODDSessions.run(id:UUID(),source:"public_cross_platform") {
+                    try ODDEngine().render(original:data).record
+                }
+            } catch let rejected as ODDRejection { record = rejected.record }
+            let doc = try XCTUnwrap(JSONSerialization.jsonObject(with:record) as? [String:Any])
+            let start = try XCTUnwrap(doc["regionSource"] as? [NSNumber])
+            let aim = try XCTUnwrap(doc["regionTarget"] as? [NSNumber])
+            let person = try XCTUnwrap(doc["hasPersonPlane"] as? Bool)
+            let shift = [1,9,17,25,33].map { aim[$0].floatValue - start[$0].floatValue }
+            print("PT024_SHARED",key,person,shift,doc["final"] ?? "retained")
+            XCTAssertFalse(person,"A segmentation alone cannot establish a person on these public still lifes.")
+            count += 1
+        }
+        if count == 0 { throw XCTSkip("No pinned CC0 fixtures staged, record shared-photo comparison as pending.") }
+    }
+
+    func testPT024BlindPixelReviewRejectsCollapsedPrintsWithoutPositionReward() throws {
+        var rgba = [UInt8]()
+        for y in 0..<32 {
+            for x in 0..<32 {
+                rgba.append(contentsOf: [UInt8(x*8), UInt8(y*8), UInt8((x+y)*4), 255])
+            }
+        }
+        let source = rgba.map { Float($0)/255 }
+        let original = try ODDEngine.independentReview(source, nil, width:32, height:32)
+        let copy = try ODDEngine.independentReview(source, rgba, width:32, height:32)
+        XCTAssertEqual(original,copy)
+        XCTAssertFalse(ODDEngine.improves(copy,over:original))
+        let dead = try [UInt8(0),128,255].map { level -> [Float] in
+            let flat = [UInt8](repeating:level,count:rgba.count)
+            return try ODDEngine.independentReview(source,flat,width:32,height:32)
+        }
+        for loss in dead {
+            XCTAssertNotEqual(loss[7],0)
+            XCTAssertFalse(ODDEngine.improves(loss,over:original))
+        }
+        let first = ODDEngine.compareProofs([original]+dead)
+        let repeatLast = ODDEngine.compareProofs([original]+dead+[copy])
+        XCTAssertEqual(first.wins,Array(repeatLast.wins.prefix(4)))
+        XCTAssertEqual(repeatLast.wins.first,repeatLast.wins.last)
+        XCTAssertThrowsError(try ODDEngine.independentReview(source, [], width:32,height:32))
+        print("PT024_BLIND",original)
+    }
+
     func testPT023AnonymousFiveAxisOrderAndReverse() {
         let source: [Float] = [1,1,1,0,0,1,1,0,5]
         let better: [Float] = [0,0,1,0,0,0,1,0,2]
@@ -1974,7 +2089,9 @@ extension CoreImageRendererHostedTests {
         XCTAssertTrue(ODDEngine.improves(better, over:source))
         XCTAssertFalse(ODDEngine.improves(worse, over:source))
         XCTAssertFalse(ODDEngine.improves(source, over:source))
-        XCTAssertTrue(ODDEngine.improves([0,1.1,1.1,0,0,0,1.1,0,3.3], over:source))
+        // PT024-BLIND. A lower total can no longer override three losing axes.
+        XCTAssertFalse(ODDEngine.improves([0,1.1,1.1,0,0,0,1.1,0,3.3], over:source))
+        XCTAssertFalse(ODDEngine.improves([0,0,0,0,0,0,0,16,0], over:source))
         XCTAssertFalse(ODDEngine.improves([0,1.1,1.1,0,0,1.1,1.1,0,4.4], over:source))
         XCTAssertEqual(direct.rank,[1,0,2])
         XCTAssertEqual(direct.wins,Array(reverse.wins.reversed()))
@@ -2021,6 +2138,35 @@ extension CoreImageRendererHostedTests {
         XCTAssertEqual(journal["stage"] as? String,"unit_interruption")
         XCTAssertEqual(journal["completed"] as? Bool,false)
         XCTAssertTrue((journal["peakBytes"] as? NSNumber)?.uint64Value ?? 0 > 0)
+    }
+
+    func testPT024SegmentationRequiresDetectionOnTheSameIsland() throws {
+        // A genuine silhouette on the left plus a disjoint false positive.
+        // The second island cannot inherit the first one's identity.
+        var raw = [Float](repeating: 0, count: 16*8)
+        for y in 1...6 {
+            for x in 1...4 { raw[y*16+x] = 1 }
+            for x in 10...14 { raw[y*16+x] = 1 }
+        }
+        raw[16] = 0.25
+        let human: [Float] = [0,0,0.375,1,1,0.9]
+        let face: [Float] = [0.0625,0.125,0.25,0.25,2,0.9]
+        let competitor: [Float] = [0.625,0.125,0.3125,0.75,0,0.99]
+        for detection in [human,face] {
+            var mask = raw
+            let stats = try XCTUnwrap(ODDEngine.verifiedSilhouette(&mask, width: 16, height: 8,
+                                                                   detections: detection + competitor))
+            XCTAssertEqual(stats[2],2)
+            XCTAssertEqual(stats[3],1)
+            XCTAssertEqual(stats[5],1)
+            for i in raw.indices { XCTAssertEqual(mask[i], i%16 < 8 ? raw[i] : 0) }
+        }
+        var mask = raw
+        let stats = try XCTUnwrap(ODDEngine.verifiedSilhouette(&mask, width: 16, height: 8, detections: []))
+        XCTAssertEqual(stats[1],0)
+        XCTAssertTrue(mask.allSatisfy { $0 == 0 })
+        XCTAssertNil(ODDEngine.verifiedSilhouette(&mask, width: 16, height: 8, detections: [.nan,0,0,0,1,1]))
+        XCTAssertNil(ODDEngine.verifiedSilhouette(&mask, width: 17, height: 8, detections: human))
     }
 }
 #endif

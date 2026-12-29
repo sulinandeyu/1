@@ -30,6 +30,30 @@ jobs:
       - name: Test scene-adaptive decision contracts
         run: swift test
 
+      - name: Fetch pinned public CC0 comparison inputs for hosted tests only
+        if: github.ref == 'refs/heads/codex/pt024-odd-photography-intelligence'
+        run: |
+          python3 - <<'PY'
+          import urllib.request, hashlib, pathlib, time
+          for digest, url, author in [
+              ('d932077a647d244161f45caf8cd8e828e5bfdd1d38f1c3945533974cd4d42fc1', 'https://upload.wikimedia.org/wikipedia/commons/f/f9/June_Bug_Cocktail.jpg', 'Inditer'),
+              ('29994190cdefdfc80a9a3349849eae1cf372140da924bfb471898330019462c0', 'https://upload.wikimedia.org/wikipedia/commons/f/f9/2026.11.15_Hydrangea_in_Autumn%2C_Serebrianka_Minsk_Belarus.jpg', 'Agbarto'),
+              ('b0ada1189bed9c95fa3cf3e907e326c31f5a8723c75e0c45665b909b5f2ba9a0', 'https://upload.wikimedia.org/wikipedia/commons/4/47/Japanese_spicy_miso_ramen_with_teppanyaki_beef_on_cast_iron_skillet.jpg', 'Wiki.cullin'),
+          ]:
+              try:
+                  req = urllib.request.Request(url, headers={'User-Agent':'XiaoSuPhotoRegression/1.0 (https://github.com/sulinandeyu/1)'})
+                  with urllib.request.urlopen(req,timeout=30) as r:
+                      data = r.read(20000000)
+              except OSError as e:
+                  print('::warning::PT024 public comparison unavailable',author,e)
+                  continue
+              if hashlib.sha256(data).hexdigest() != digest:
+                  raise SystemExit('Unexpected comparison bytes')
+              pathlib.Path('MasterCameraAppTests',digest+'.jpg').write_bytes(data)
+              print('PT024_CC0',author,digest)
+              time.sleep(2)
+          PY
+
       - name: Run app-hosted Core Image pixel tests
         run: |
           SIMULATOR_ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for runtime in d["devices"].values() for x in runtime if x.get("isAvailable") and "iPhone" in x.get("name", "")))')
@@ -109,19 +133,68 @@ jobs:
           import hashlib, json, os
           for target in ("release-production", "release-internal-evidence"):
               app = Path(os.environ["RUNNER_TEMP"]) / target / "Build/Products/Release-iphonesimulator/MasterCamera.app"
-              internal = b"PT023_INTERNAL_ODD" in (app / "MasterCamera").read_bytes()
+              internal = b"PT024_INTERNAL_ODD" in (app / "MasterCamera").read_bytes()
               if internal != (target == "release-internal-evidence"):
                   raise SystemExit("Unexpected ODD Release boundary: " + target)
               if list(app.glob("Chart*.heic")):
                   raise SystemExit("Unexpected test fixture in release product")
-              print("PT023_BINARY", target, "internal ODD", internal)
+              print("PT024_BINARY", target, "internal ODD", internal)
               if internal:
                   base = app / "ODDResources"
                   catalog = json.loads((base / "catalog.json").read_bytes())
                   controls = json.loads((base / "controls.json").read_bytes())
-                  if len(catalog)!=12 or len(controls["parameters"])!=96 or controls["version"]!="PT023.1":
+                  if len(catalog)!=12 or len(controls["parameters"])!=96 or controls["version"]!="PT024.1":
                       raise SystemExit("Bad ODD catalog")
                   for row in catalog:
                       if row.get("film") and hashlib.sha256((base / (row["film"] + ".bin")).read_bytes()).hexdigest()!=row["sha256"]:
                           raise SystemExit("Bad ODD LUT")
+          PY
+
+      - name: Paired PT023 and PT024 album measurements on one simulator
+        if: github.ref == 'refs/heads/codex/pt024-odd-photography-intelligence'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=ac9400a3b68ffa1d9814f738f269455f5f347d8b
+          directory=$(mktemp -d "$RUNNER_TEMP/pt023.XXXXXX")
+          git fetch --depth=1 --no-tags origin "$BASE"
+          git archive "$BASE" | tar -xf - -C "$directory"
+          # The sole instrumentation in the disposable baseline test is a
+          # digest of its own synthetic JPEG. Never touch the old app code.
+          python3 - "$directory" <<'PY'
+          from pathlib import Path
+          import sys
+          path = Path(sys.argv[1]) / "MasterCameraAppTests/CoreImageRendererHostedTests.swift"
+          line = '            try import22(bytes,w,h,label)'
+          src = path.read_text()
+          assert src.count(line) == 1
+          path.write_text(src.replace(line, '            print("PT024_INPUT", label, DiagnosticBundleExporter.sourceSHA256(bytes))\n' + line))
+          PY
+          sim=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for runtime in d["devices"].values() for x in runtime if x.get("isAvailable") and "iPhone" in x.get("name","")))')
+          echo "PT024_HOST $sim $(sysctl -n machdep.cpu.brand_string) $(sysctl -n hw.memsize)"
+          paired_album_test() {
+            echo "PT024_PAIRED $1 $2"
+            xcodebuild test -project MasterCamera.xcodeproj -scheme MasterCamera \
+              -configuration Debug -destination "platform=iOS Simulator,id=$sim" \
+              -parallel-testing-enabled NO -only-testing:MasterCameraAppTests/CoreImageRendererHostedTests/testPT022Full12MPAnd48MPAlbumJPEG \
+              GIT_COMMIT_SHA="$2" CODE_SIGNING_ALLOWED=NO | tee "$RUNNER_TEMP/$1.log"
+          }
+          (cd "$directory" && paired_album_test PT023 "$BASE")
+          paired_album_test PT024 "$GITHUB_SHA"
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          def collect(version):
+              log = (Path(os.environ["RUNNER_TEMP"]) / (version + ".log")).read_text(errors="replace")
+              inputs = dict(re.findall(r'PT024_INPUT (jpeg\d+) ([a-fA-F0-9]{64})', log))
+              values = {k:(int(memory),int(ms)) for k,memory,ms in re.findall(r'PT022_PEAK (jpeg\d+) (\d+) (\d+)', log)}
+              if set(inputs) != {"jpeg12","jpeg24","jpeg48"} or inputs.keys() != values.keys():
+                  raise SystemExit("Missing paired measurements " + version)
+              return inputs,values
+          a,old = collect("PT023")
+          b,new = collect("PT024")
+          if a != b:
+              raise SystemExit("Different input bytes, cannot compare runs")
+          for name in sorted(a):
+              print("PT024_PAIR", name, a[name], "oldBytesMS", *old[name], "newBytesMS", *new[name])
           PY

@@ -453,3 +453,5 @@ int odd_print(int style,const float *table,int count,const float *p,int np,
 }
 #include "ODDFeedback.inc"
 #include "ODDIntent.inc"
+#include "ODDJoint.inc"
+#include "ODDBlind.inc"

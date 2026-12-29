@@ -1,6 +1,6 @@
 {
- "version": "PT023.1",
- "revision": "PT023-RESPONSE-2",
+ "version": "PT024.1",
+ "revision": "PT024-JOINT-1",
  "colorDomain": "HSL lightness points per unit encoded chroma, continuous extended span. Adaptive SDR projection along linear D65 luminance.",
  "parameters": [
   "ink_delta",
@@ -568,14 +568,14 @@
  ],
  "assessment": [
   "light",
-  "separation",
-  "material",
+  "attention_ratio",
+  "resolved_surface",
   "damaged_edges",
   "density",
-  "spatial_light",
-  "colour",
+  "depth_and_temperature",
+  "palette",
   "fault_bits",
-  "review"
+  "axis_sum_tiebreak"
  ],
  "faultBits": {
   "1": "no_spatial_signal",
