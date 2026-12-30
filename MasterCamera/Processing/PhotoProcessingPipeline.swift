@@ -67,16 +67,22 @@ final class PhotoProcessingPipeline {
     /// file, never staged as a new camera capture. No historical diagnostics.
     static func processAlbumFile(_ url: URL, id: UUID = UUID()) throws -> CapturedPhoto {
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
-        return try ODDSessions.run(id: id, source: "album") {
-            ODDSessions.mark("album_map")
-            let input = try albumInput(url, id: id)
-            try ODDSessions.check()
-            return try processShutter(input, useODD: true)
-        }
+        return try processAlbumFile(url, id: id, edition: .current)
 #else
         return try PhotoProcessingPipeline().process(albumInput(url, id: id))
 #endif
     }
+
+#if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
+    static func processAlbumFile(_ url: URL, id: UUID, edition: ODDEngine.Edition) throws -> CapturedPhoto {
+        try ODDSessions.run(id: id, source: "album") {
+            ODDSessions.mark("album_map")
+            let input = try albumInput(url, id: id)
+            try ODDSessions.check()
+            return try processShutter(input, useODD: true, edition: edition)
+        }
+    }
+#endif
 
     static func albumInput(_ url: URL, id: UUID) throws -> CapturedPhoto {
         let bytes = try Data(contentsOf: url, options: .alwaysMapped)
@@ -94,14 +100,19 @@ final class PhotoProcessingPipeline {
 #if XIAOSU_INTERNAL_CAPTURE_EVIDENCE || DEBUG
     /// Called after staging a shutter A or mapping a selected album file. Diagnostic imports and the B control keep the
     /// existing pipeline. An ODD error must reach the original-only rescue UI.
-    static func processShutter(_ photo: CapturedPhoto, useODD: Bool) throws -> CapturedPhoto {
+    static func processShutter(_ photo: CapturedPhoto, useODD: Bool,
+                               edition: ODDEngine.Edition = .current) throws -> CapturedPhoto {
         guard useODD, !photo.isDiagnosticImport else {
             return try PhotoProcessingPipeline().process(photo)
         }
         let start = ProcessInfo.processInfo.systemUptime
         let thermalStart = ProcessInfo.processInfo.thermalState.rawValue
         let startingMemory = memoryFootprint()
-        let result = try ODDEngine().render(original: photo.originalImageData)
+        let result: ODDResult
+        switch edition {
+        case .adaptive26: result = try ODDEngine.render26(original: photo.originalImageData)
+        case .joint24: result = try ODDEngine().render(original: photo.originalImageData)
+        }
         guard result.jpeg != photo.originalImageData,
               let size = orientedSize(photo.originalImageData),
               orientedSize(result.jpeg, requireJPEG: true) == size else {

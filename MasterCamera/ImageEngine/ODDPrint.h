@@ -6,6 +6,12 @@
 #define ODD_PUBLIC
 #endif
 
+#include "PT026.h"
+// PT026. Accumulate disjoint A tiles into an area thumbnail in extended
+// sRGB. Initialize the destination to zero. No alpha composites.
+ODD_PUBLIC int pt26_area(const float *tile,int w,int h,int x,int y,int W,int H,
+                         double *sum,int tw,int th);
+
 // Input is straight, display-encoded extended sRGB float RGBA, top row first.
 // Tiles include odd_margin() pixels of overlap. Output is opaque sRGB RGBA8.
 // Parameters: first ink gain delta, shadow/middle/high L* excursions,

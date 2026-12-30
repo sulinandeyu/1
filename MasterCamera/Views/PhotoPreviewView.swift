@@ -410,7 +410,7 @@ struct PhotoPreviewView: View {
                 Text("ODD 实验 · \(evidence.name)").bold()
                 Menu {
                     Button("仅导出数据") { exportODD(includePhotos: false) }
-                    Button(evidence.rejection == nil ? "包含照片与蒙版" : "包含原图与失败记录") {
+                    Button(evidence.rejection == nil ? "包含照片与重放记录" : "包含原图与失败记录") {
                         exportODD(includePhotos: true)
                     }
                 } label: {
@@ -427,7 +427,7 @@ struct PhotoPreviewView: View {
                     Text(evidence.confirmedEditedSHA256 == nil
                         ? "FINAL 来自 ODD 预览，尚无相册保存确认。"
                         : "相册已确认保存，FINAL 与送存文件一致。")
-                    Text("含照片时从原图重放 C、D、D-alt 和 E。")
+                    Text("含照片时从原图重放本次引擎的候选配方。")
                     Text(historical == nil ? "需要对照可先点「历史 B」。" : "另含同图历史 B 对照，不参与 ODD。")
                 }
                 Text("仅在本机生成。原图可能含位置等信息，请自行选择分享目的地。")

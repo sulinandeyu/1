@@ -455,3 +455,30 @@ int odd_print(int style,const float *table,int count,const float *p,int np,
 #include "ODDIntent.inc"
 #include "ODDJoint.inc"
 #include "ODDBlind.inc"
+#include "PT026.inc"
+
+// PT026-AREA. Exact pixel footprint intersections on a common integer grid.
+// A Float32 thumbnail of a 48MP frame needs no intermediate full-frame array.
+int pt26_area(const float *tile,int w,int h,int x,int y,int W,int H,
+              double *sum,int tw,int th) {
+    if (!tile || !sum || w<1 || h<1 || x<0 || y<0 || W<w || H<h ||
+        x>W-w || y>H-h || W>65500 || H>65500 || tw<1 || th<1 ||
+        tw>W || th>H || tw>448 || th>448 || w>INT32_MAX/4/h) return 0;
+    for (int j=0;j<h;j++) {
+        int top=(y+j)*th, bottom=top+th;
+        for (int i=0;i<w;i++) {
+            const float *src=tile+4*(j*w+i);
+            if (src[3]!=1 || !isfinite(src[0]) || !isfinite(src[1]) || !isfinite(src[2])) return 0;
+            int left=(x+i)*tw, right=left+tw;
+            for (int r=top/H;r*H<bottom;r++) {
+                int dy=(bottom<(r+1)*H ? bottom:(r+1)*H) - (top>r*H ? top:r*H);
+                for (int c=left/W;c*W<right;c++) {
+                    int dx=(right<(c+1)*W ? right:(c+1)*W) - (left>c*W ? left:c*W);
+                    double *p=sum+4*(r*tw+c), weight=dx*dy;
+                    for (int k=0;k<4;k++) p[k]+=weight*src[k];
+                }
+            }
+        }
+    }
+    return 1;
+}

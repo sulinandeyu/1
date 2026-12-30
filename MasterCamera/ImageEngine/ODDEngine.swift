@@ -25,6 +25,14 @@ struct ODDRejection: LocalizedError {
 // PT020-PRINT. Capture bytes stay on the device. The same kernel is used for
 // small contact prints, native-resolution inspection and the final tiled print.
 struct ODDEngine {
+    enum Edition: Sendable {
+        case adaptive26, joint24
+        // Explicit developer comparison only. A failed print never switches editions.
+        static var current: Edition {
+            ProcessInfo.processInfo.arguments.contains("-CompareJoint24") ? .joint24 : .adaptive26
+        }
+    }
+
     private static let space = CGColorSpace(name: CGColorSpace.sRGB)!
     private static let extended = CGColorSpace(name: CGColorSpace.extendedSRGB)!
     private static let context = CIContext(options: [
@@ -68,6 +76,7 @@ struct ODDEngine {
         let title: String
         let table: [Float]
         let signature: String
+        var edition: Edition = .joint24
 
         func apply(_ rgba: [Float], width: Int, height: Int, x: Int, y: Int,
                    canvas: CGSize, parameters: [Float], rows: Range<Int>? = nil) throws -> [UInt8] {
@@ -76,11 +85,16 @@ struct ODDEngine {
                   slice.lowerBound >= 0, slice.upperBound <= height, !slice.isEmpty
             else { throw ODDEngine.fail("输入尺寸错误") }
             var pixels = [UInt8](repeating: 0, count: slice.count * width * 4)
-            let ok = rgba.withUnsafeBufferPointer { input in
-                odd_print(Int32(id), table, Int32(table.count), parameters, Int32(parameters.count),
-                          input.baseAddress!.advanced(by: slice.lowerBound * width * 4),
-                          &pixels, Int32(width), Int32(slice.count), Int32(x), Int32(y + slice.lowerBound),
-                          Int32(canvas.width), Int32(canvas.height))
+            let ok = rgba.withUnsafeBufferPointer { input -> Int32 in
+                let src = input.baseAddress!.advanced(by: slice.lowerBound * width * 4)
+                if edition == .adaptive26 {
+                    guard parameters.count == Int(PT26_COUNT) else { return 0 }
+                    return pt26_print(parameters, src, &pixels, Int32(width), Int32(slice.count),
+                                      Int32(x), Int32(y + slice.lowerBound), Int32(canvas.width), Int32(canvas.height))
+                }
+                return odd_print(Int32(id), table, Int32(table.count), parameters, Int32(parameters.count),
+                                 src, &pixels, Int32(width), Int32(slice.count), Int32(x), Int32(y + slice.lowerBound),
+                                 Int32(canvas.width), Int32(canvas.height))
             }
             guard ok == 1 else { throw ODDEngine.fail("图层运算失败 \(key)") }
             return pixels
@@ -184,7 +198,12 @@ struct ODDEngine {
         var atlas: [Float] = []
         var kernel: [Float] { controls + atlas }
         var name: String { style.title + " " + kind }
-        var halo: Int { Int(odd_margin(Int32(style.id))) + (controls[12] == 0 ? 0 : 18) }
+        func halo(_ size: CGSize) -> Int {
+            if style.edition == .adaptive26 {
+                return Int(pt26_margin(controls, Int32(size.width), Int32(size.height)))
+            }
+            return Int(odd_margin(Int32(style.id))) + (controls[12] == 0 ? 0 : 18)
+        }
     }
 
     // Instrument the actual decoder and tile kernel, including halo and global mask coordinates.
@@ -328,7 +347,7 @@ struct ODDEngine {
     private static func bands(_ image: Frame, _ region: CGRect, _ choice: Choice,
                               block: Int, paired: Bool = false, consume: (Data) throws -> Void) throws {
         let w = Int(region.width), h = Int(region.height)
-        let halo = choice.halo
+        let halo = choice.halo(image.extent.size)
         let pad = CGFloat(halo)
         let kernel = choice.kernel
         let canvas = image.extent.size
@@ -390,13 +409,14 @@ struct ODDEngine {
     private static func fullJPEG(_ image: Frame, _ choice: Choice, output: URL? = nil) throws -> Data {
         image.clearPatches()
         let w = Int(image.extent.width), h = Int(image.extent.height)
-        let standard = scratch(block: 512,halo: choice.halo,width: w,height: h)
+        let halo = choice.halo(image.extent.size)
+        let standard = scratch(block: 512,halo: halo,width: w,height: h)
         let block = ODDSessions.constrained || w > 8192 || !canAllocate(standard) ? 256 : 512
         let system = ProcessInfo.processInfo
         let paired = block == 512 && system.activeProcessorCount >= 2 &&
             (system.thermalState == .nominal || system.thermalState == .fair) &&
-            canAllocate(scratch(block: block, halo: choice.halo, width: w, height: h, paired: true))
-        guard canAllocate(scratch(block: block,halo: choice.halo,width: w,height: h)) else {
+            canAllocate(scratch(block: block, halo: halo, width: w, height: h, paired: true))
+        guard canAllocate(scratch(block: block,halo: halo,width: w,height: h)) else {
             throw fail("可用内存不足以完成原尺寸分块渲染，请稍后再试")
         }
         let fm = FileManager.default
@@ -409,7 +429,7 @@ struct ODDEngine {
         // Unlinked scratch file is reclaimed even when the process is killed.
         let reader = try FileHandle(forReadingFrom: raw)
         try fm.removeItem(at: raw)
-        ODDSessions.mark("tiled_print", ["candidate": choice.kind, "block": "\(block)", "halo": "\(choice.halo)",
+        ODDSessions.mark("tiled_print", ["candidate": choice.kind, "block": "\(block)", "halo": "\(halo)",
             "maxLanes": paired ? "2" : "1", "patchHits": "\(image.patchHits)", "patchReads": "\(image.patchReads)",
             "buffer": "\(w)x\(min(block,h))x4", "diskBytes": "\(w*h*4)"])
         try bands(image, image.extent, choice, block: block, paired: paired) { try handle.write(contentsOf: $0) }
@@ -855,11 +875,134 @@ struct ODDEngine {
         return ["stages": stages, "previewRGBASHA256": digest(Data(pixels))]
     }
 
+    private static let plates26 = ["Carbon","Ochre","Prism","Copper"]
+
+    // PT026-AREA. The guide and the final print share the same primary frame,
+    // EXIF transform, colour conversion and tile reader. No embedded preview.
+    private static func guide26(_ image: Frame, block: Int = 512) throws -> (pixels: [Float], w: Int, h: Int) {
+        let w = Int(image.extent.width), h = Int(image.extent.height)
+        let scale = min(1,448.0 / Double(max(w,h)))
+        let tw = max(1,Int((scale*Double(w)).rounded(.toNearestOrEven)))
+        let th = max(1,Int((scale*Double(h)).rounded(.toNearestOrEven)))
+        var sums = [Double](repeating: 0, count: tw*th*4)
+        try image.decode()
+        ODDSessions.mark("pt26_area", ["analysis":"\(tw)x\(th)"])
+        for y in stride(from: 0, to: h, by: block) {
+            for x in stride(from: 0, to: w, by: block) {
+                try ODDSessions.check()
+                try autoreleasepool {
+                    let dx = min(block,w-x), dy = min(block,h-y)
+                    let tile = try image.tile(CGRect(x:x,y:y,width:dx,height:dy))
+                    guard pt26_area(tile.bytes, Int32(dx), Int32(dy), Int32(x), Int32(y),
+                                    Int32(w), Int32(h), &sums, Int32(tw), Int32(th)) == 1 else {
+                        throw fail("不支持含透明像素或无效颜色的图像")
+                    }
+                }
+            }
+        }
+        let area = Double(w*h)
+        return (sums.map { Float($0/area) }, tw, th)
+    }
+
+    static func plan26(_ pixels: [Float], width: Int, height: Int) throws -> [Float] {
+        var plan = [Float](repeating: 0, count: Int(PT26_COUNT))
+        guard (1...448).contains(width), (1...448).contains(height), pixels.count == width*height*4,
+              pt26_plan(pixels,Int32(width),Int32(height),&plan,Int32(PT26_COUNT)) == 1,
+              plan.allSatisfy({ $0.isFinite }), plan[1] == 4, (0...3).contains(plan[0]) else {
+            throw fail("无法从原图计算 PT026 底墨与光色参数")
+        }
+        return plan
+    }
+
+    private static func choice26(_ plan: [Float], direct: Bool = false) throws -> Choice {
+        guard plan.count == Int(PT26_COUNT), plan.allSatisfy({ $0.isFinite }),
+              (0...3).contains(plan[0]), plan[0].rounded() == plan[0] else {
+            throw fail("无效的 PT026 参数")
+        }
+        var controls = plan
+        if direct { controls[1] = 0 }
+        let plate = Int(controls[0])
+        let style = Style(id: plate, key: plates26[plate].lowercased(), title: plates26[plate],
+                          table: [], signature: "PT026.1", edition: .adaptive26)
+        return Choice(style:style, kind:direct ? "C" : "D", controls:controls)
+    }
+
+    static func render26(original: Data) throws -> ODDResult {
+        let start = ProcessInfo.processInfo.systemUptime
+        func ms() -> Int { Int(1000*(ProcessInfo.processInfo.systemUptime-start)) }
+        let image = try Frame(original)
+        let guide = try guide26(image)
+        let setup = ms()
+        try ODDSessions.check()
+        ODDSessions.mark("pt26_plan")
+        let plan = try plan26(guide.pixels,width:guide.w,height:guide.h)
+        let choice = try choice26(plan)
+        let proof = try choice26(plan,direct:true)
+        let setupAndPlan = ms()
+        try ODDSessions.check()
+        let jpeg = try fullJPEG(image,choice)
+        let done = ms()
+        let hash = digest(jpeg)
+        let doc: Record = [
+            "engine":"PT026.1", "sourceSHA256":digest(original), "finalSHA256":hash,
+            "template":choice.style.key, "final":"D", "state":"rendered",
+            "replay":["C":proof.controls, "D":plan], "analysis":[guide.w,guide.h],
+            "input":"area mean extended sRGB from oriented source tiles",
+            "output":"Lab D65 via PT025 MAP-02 to SDR sRGB, JPEG 0.98, upright",
+            "halo":choice.halo(image.extent.size),
+            "ms":["decodeAndArea":setup,"plan":setupAndPlan-setup,"printAndEncode":done-setupAndPlan]
+        ]
+        let trace = ["PT026_INTERNAL_ODD", choice.name, "A → \(guide.w)×\(guide.h) → ODD → 原尺寸",
+                     "解码与采样 \(setup) ms · 求解 \(setupAndPlan-setup) ms · 渲染与编码 \(done-setupAndPlan) ms",
+                     "成片 SHA256 " + hash].joined(separator:"\n")
+        ODDSessions.mark("selected", ["template":choice.style.key,"selected":choice.kind,"engine":"PT026.1"])
+        return ODDResult(jpeg:jpeg, name:choice.name, trace:trace,
+                         record:try JSONSerialization.data(withJSONObject:doc,options:[.sortedKeys]))
+    }
+
+#if DEBUG
+    static func verification26(_ pixels: [Float], w: Int, h: Int, plan: [Float]) throws -> [UInt8] {
+        let choice = try choice26(plan)
+        return try choice.style.apply(pixels,width:w,height:h,x:0,y:0,canvas:CGSize(width:w,height:h),
+                                      parameters:choice.controls)
+    }
+
+    static func verification26(_ bytes: Data, plan: [Float], block: Int, paired: Bool) throws -> Data {
+        let frame = try Frame(bytes)
+        return try printArea(frame,frame.extent,choice26(plan),block:block,paired:paired).data
+    }
+
+    static func verificationGuide26(_ bytes: Data, block: Int) throws -> (pixels: [Float], w: Int, h: Int) {
+        try guide26(Frame(bytes),block:block)
+    }
+#endif
+
     static func replay(original: Data, record: Data, directory: URL? = nil) throws -> [String: Data] {
-        let catalog = try resource("catalog")
         guard let root = try JSONSerialization.jsonObject(with: record) as? Record,
-              root["sourceSHA256"] as? String == digest(original),
-              ["PT023.1","PT024.1"].contains(root["engine"] as? String ?? ""),
+              root["sourceSHA256"] as? String == digest(original) else { throw fail("重放原图不一致") }
+        if root["engine"] as? String == "PT026.1" {
+            let frame = try Frame(original)
+            let guide = try guide26(frame)
+            let plan = try plan26(guide.pixels,width:guide.w,height:guide.h)
+            let choices = try [choice26(plan,direct:true),choice26(plan)]
+            guard let recipes = root["replay"] as? [String: [NSNumber]],
+                  root["template"] as? String == choices[1].style.key, root["final"] as? String == "D" else {
+                throw fail("PT026 模板记录缺失")
+            }
+            var result: [String: Data] = [:]
+            for choice in choices {
+                guard recipes[choice.kind]?.map({ $0.floatValue }) == choice.controls else {
+                    throw fail("PT026 重放参数与原图求解结果不符")
+                }
+                let name = choice.kind + ".jpg"
+                result[name] = try autoreleasepool {
+                    try fullJPEG(frame, choice, output:directory?.appendingPathComponent(name))
+                }
+            }
+            return result
+        }
+        let catalog = try resource("catalog")
+        guard ["PT023.1","PT024.1"].contains(root["engine"] as? String ?? ""),
               let atlas64 = root["regionAtlasPixels"] as? String,
               let atlasData = Data(base64Encoded: atlas64), atlasData.count == atlasCount,
               root["regionAtlasSHA256"] as? String == digest(atlasData),

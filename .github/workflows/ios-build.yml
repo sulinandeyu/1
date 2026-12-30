@@ -133,9 +133,11 @@ jobs:
           import hashlib, json, os
           for target in ("release-production", "release-internal-evidence"):
               app = Path(os.environ["RUNNER_TEMP"]) / target / "Build/Products/Release-iphonesimulator/MasterCamera.app"
-              internal = b"PT024_INTERNAL_ODD" in (app / "MasterCamera").read_bytes()
-              if internal != (target == "release-internal-evidence"):
-                  raise SystemExit("Unexpected ODD Release boundary: " + target)
+              binary = (app / "MasterCamera").read_bytes()
+              internal = target == "release-internal-evidence"
+              for marker in (b"PT024_INTERNAL_ODD", b"PT026_INTERNAL_ODD"):
+                  if (marker in binary) != internal:
+                      raise SystemExit("Unexpected ODD Release boundary: " + target + " " + marker.decode())
               if list(app.glob("Chart*.heic")):
                   raise SystemExit("Unexpected test fixture in release product")
               print("PT024_BINARY", target, "internal ODD", internal)

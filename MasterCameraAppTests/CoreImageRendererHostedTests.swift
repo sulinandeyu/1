@@ -1479,7 +1479,7 @@ extension CoreImageRendererHostedTests {
     func testODDShutterPreservesAAndSeparatesHistory() throws {
         let a = try productionJPEG(width: 752, height: 504, variant: .balanced)
         let capture = CapturedPhoto(originalImageData: a, capturedAt: Date())
-        let result = try PhotoProcessingPipeline.processShutter(capture, useODD: true)
+        let result = try PhotoProcessingPipeline.processShutter(capture, useODD: true, edition: .joint24)
         XCTAssertEqual(result.id, capture.id)
         XCTAssertEqual(result.capturedAt, capture.capturedAt)
         XCTAssertEqual(result.originalImageData, a)
@@ -1587,7 +1587,7 @@ extension CoreImageRendererHostedTests {
             try autoreleasepool {
                 let bytes = try productionJPEG(width: 1408, height: 1008, variant: variant)
                 let capture = CapturedPhoto(originalImageData: bytes, capturedAt: Date())
-                let photo = try PhotoProcessingPipeline.processShutter(capture, useODD: true)
+                let photo = try PhotoProcessingPipeline.processShutter(capture, useODD: true, edition: .joint24)
                 let evidence = try XCTUnwrap(photo.oddEvidence)
                 let record = try XCTUnwrap(JSONSerialization.jsonObject(with: evidence.record) as? [String: Any])
                 let keys = try XCTUnwrap(record["replay"] as? [String: [NSNumber]])
@@ -1650,7 +1650,7 @@ extension CoreImageRendererHostedTests {
         let store = OriginalPhotoRetentionStore(persistence: FileOriginalRetentionPersistence(rootURL: root))
         let staged = try await store.stageOriginal(data: bytes, captureID: capture.id, capturedAt: capture.capturedAt)
         let preview = try PhotoProcessingPipeline.processShutter(
-            capture.replacingOriginalRetentionReceipt(staged), useODD: true
+            capture.replacingOriginalRetentionReceipt(staged), useODD: true, edition: .joint24
         )
         let metadata = try oddFiles(preview, .idle, photos: false)
         XCTAssertEqual(Set(metadata.keys), Set(["record.json", "manifest.json", "trace.txt"]))
@@ -1779,7 +1779,7 @@ extension CoreImageRendererHostedTests {
         try autoreleasepool {
             let output: CapturedPhoto
             do {
-                output = try PhotoProcessingPipeline.processAlbumFile(url, id: id)
+                output = try PhotoProcessingPipeline.processAlbumFile(url, id: id, edition: .joint24)
             } catch let error as ODDRejection {
                 if let d = try? JSONSerialization.jsonObject(with: error.record) as? [String: Any] {
                     print("PT024_REJECT", label, d["goal"] ?? [], d["originalReview"] ?? [])
@@ -2139,6 +2139,174 @@ extension CoreImageRendererHostedTests {
         XCTAssertEqual(journal["completed"] as? Bool,false)
         XCTAssertTrue((journal["peakBytes"] as? NSNumber)?.uint64Value ?? 0 > 0)
     }
+
+#if DEBUG
+    func testPT026WindowsPlateSamplesAndAdaptiveControlReplay() throws {
+        // Public procedural input. Reference values measured on the Windows
+        // build of PT026 and checked against the PT025 SciPy renderer.
+        let samples = [(2,3),(13,30),(27,29),(31,32),(55,42),(60,4)]
+        let expected = [
+            [[0,0,0],[0,81,0],[79,120,138],[100,147,101],[244,240,95],[214,0,109]],
+            [[0,4,33],[80,125,0],[72,103,120],[114,134,83],[243,203,0],[217,51,133]],
+            [[0,7,43],[85,165,51],[123,168,190],[147,184,137],[255,241,91],[233,49,161]],
+            [[14,16,40],[90,142,50],[125,152,166],[149,172,132],[246,237,99],[205,0,120]]
+        ]
+        var source: [Float] = []
+        for y in 0..<48 {
+            for x in 0..<64 {
+                let blue = (17*x+13*y)%61
+                source.append(contentsOf:[Float(x)/63,Float(y)/47,Float(blue)/60,1])
+            }
+        }
+        let plan = try ODDEngine.plan26(source,width:64,height:48)
+        let final = try ODDEngine.verification26(source,w:64,h:48,plan:plan)
+        let swatches = samples.map { xy -> [UInt8] in
+            let i = (xy.1*64+xy.0)*4
+            return Array(final[i..<(i+3)])
+        }
+        print("PT026_APPLE_D",plan[0],swatches)
+        let adaptive = [[0,4,32],[87,124,0],[63,93,109],[115,135,83],[255,185,0],[217,51,133]]
+        XCTAssertEqual(plan[0], 1)
+        for i in samples.indices {
+            for j in 0...2 {
+                XCTAssertLessThanOrEqual(abs(Int(swatches[i][j]) - adaptive[i][j]), 1)
+            }
+        }
+        XCTAssertEqual(plan,try ODDEngine.plan26(source,width:64,height:48))
+        XCTAssertEqual(plan[1],4)
+        for plate in expected.indices {
+            var direct = plan
+            direct[0] = Float(plate)
+            direct[1] = 0
+            let output = try ODDEngine.verification26(source,w:64,h:48,plan:direct)
+            var maximum = 0
+            for (i,xy) in samples.enumerated() {
+                let offset = (xy.1*64+xy.0)*4
+                for k in 0...2 {
+                    maximum = max(maximum,abs(Int(output[offset+k])-expected[plate][i][k]))
+                }
+                XCTAssertEqual(output[offset+3],255)
+            }
+            print("PT026_WINDOWS_C",plate,"maxLSB",maximum)
+            XCTAssertLessThanOrEqual(maximum,1)
+            if Float(plate) == plan[0] { XCTAssertNotEqual(final,output) }
+        }
+        source[3] = 0
+        XCTAssertThrowsError(try ODDEngine.plan26(source,width:64,height:48))
+    }
+
+    func testPT026TiledGuideAndNativeP3Seams() throws {
+        let p3 = try makePNG22(793,633)
+        let compact = try ODDEngine.verificationGuide26(p3,block:173)
+        let full = try ODDEngine.verificationGuide26(p3,block:900)
+        XCTAssertEqual(compact.w,448)
+        XCTAssertEqual(compact.h,full.h)
+        let guideError = zip(compact.pixels,full.pixels).reduce(Float.zero) { max($0,abs($1.0-$1.1)) }
+        XCTAssertLessThan(guideError,0.00001)
+        let plan = try ODDEngine.plan26(full.pixels,width:full.w,height:full.h)
+        let whole = try ODDEngine.verification26(p3,plan:plan,block:900,paired:false)
+        let tiled = try ODDEngine.verification26(p3,plan:plan,block:197,paired:true)
+        XCTAssertEqual(whole.count,793*633*4)
+        XCTAssertEqual(whole.count,tiled.count)
+        let peak = zip(whole,tiled).reduce(0) { max($0,abs(Int($1.0)-Int($1.1))) }
+        print("PT026_P3_SEAM",guideError,peak)
+        XCTAssertLessThanOrEqual(peak,1)
+    }
+
+    func testPT026DefaultShutterEvidenceAndSavedBytes() async throws {
+        let a = try productionJPEG(width:752,height:504,variant:.balanced)
+        let capture = CapturedPhoto(originalImageData:a,capturedAt:Date())
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let store = OriginalPhotoRetentionStore(persistence:FileOriginalRetentionPersistence(rootURL:root))
+        let receipt = try await store.stageOriginal(data:a,captureID:capture.id,capturedAt:capture.capturedAt)
+        let input = capture.replacingOriginalRetentionReceipt(receipt)
+        let photo = try PhotoProcessingPipeline.processShutter(input,useODD:true)
+        let proof = try XCTUnwrap(photo.oddEvidence)
+        let doc = try XCTUnwrap(JSONSerialization.jsonObject(with:proof.record) as? [String:Any])
+        XCTAssertEqual(doc["engine"] as? String,"PT026.1")
+        XCTAssertEqual(doc["final"] as? String,"D")
+        XCTAssertTrue(photo.hasCompletedProcessing)
+        XCTAssertNil(photo.decision)
+        XCTAssertEqual(photo.originalImageData,a)
+        XCTAssertEqual(photo.id,capture.id)
+        let history = try PhotoProcessingPipeline.processShutter(input,useODD:false)
+        XCTAssertNil(history.oddEvidence)
+        XCTAssertNotEqual(history.editedImageData,photo.editedImageData)
+        let recorder = ODDPayloadRecorder()
+        let save = PhotoSaveCoordinator(store:store,writer:recorder)
+        let result = try await save.save(.init(captureID:photo.id,capturedAt:photo.capturedAt,
+            originalData:photo.originalImageData,originalReceipt:photo.originalRetentionReceipt,
+            approvedEditedData:photo.editedImageData))
+        let payloads = await recorder.payloads
+        XCTAssertEqual(payloads,[a,photo.editedImageData])
+        let saved = photo.recordingODDSave(result)
+        let meta = try oddFiles(saved,.saved,photos:false)
+        XCTAssertFalse(meta.keys.contains { $0.hasSuffix(".jpg") })
+        let files = try oddFiles(saved,.saved,photos:true)
+        XCTAssertEqual(files["FINAL.jpg"],payloads.last)
+        XCTAssertNotNil(files["D.jpg"])
+        XCTAssertNotNil(files["C.jpg"])
+        XCTAssertNotEqual(files["C.jpg"],files["D.jpg"])
+        XCTAssertNil(files["D-alt.jpg"])
+        XCTAssertNil(files["E.jpg"])
+        XCTAssertThrowsError(try ODDEngine.replay(original:photo.editedImageData,record:proof.record))
+    }
+
+    func testPT026RepeatedAlbumAndFullSizes() throws {
+        for (w,h) in [(4032,3024),(5712,4284),(8064,6048),(1552,1172),(1552,1172),(1552,1172)] {
+            try autoreleasepool {
+                let a = try productionJPEG(width:w,height:h,variant:.warmAccent)
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                defer { try? FileManager.default.removeItem(at:url) }
+                try a.write(to:url)
+                let photo = try PhotoProcessingPipeline.processAlbumFile(url)
+                XCTAssertTrue(photo.isAlbumImport && photo.hasCompletedProcessing)
+                XCTAssertNil(photo.originalRetentionReceipt)
+                XCTAssertEqual(photo.originalImageData,a)
+                let properties = try imageProperties(photo.editedImageData)
+                XCTAssertEqual(properties[kCGImagePropertyPixelWidth] as? Int,w)
+                XCTAssertEqual(properties[kCGImagePropertyPixelHeight] as? Int,h)
+                XCTAssertEqual(properties[kCGImagePropertyOrientation] as? Int,1)
+                XCTAssertTrue((properties[kCGImagePropertyProfileName] as? String ?? "").lowercased().contains("srgb"))
+                XCTAssertTrue(photo.oddEvidence?.trace.contains("PT026_INTERNAL_ODD") == true)
+                try trace22("PT026_\(w)")
+                let record = try XCTUnwrap(photo.oddEvidence?.record)
+                let doc = try XCTUnwrap(JSONSerialization.jsonObject(with:record) as? [String:Any])
+                print("PT026_ALBUM",w,h,doc["template"] ?? "-",doc["ms"] ?? "-")
+            }
+            XCTAssertFalse(ODDSessions.active)
+        }
+    }
+
+    func testPT026HEICAlbumAndSequentialShutter() throws {
+        let bundle = Bundle(for:type(of:self))
+        let url = try XCTUnwrap(bundle.url(forResource:"Chart12",withExtension:"heic"))
+        try autoreleasepool {
+            let album = try PhotoProcessingPipeline.processAlbumFile(url)
+            XCTAssertTrue(album.isAlbumImport && album.hasCompletedProcessing)
+            XCTAssertEqual(album.originalImageData,try Data(contentsOf:url,options:.alwaysMapped))
+            let properties = try imageProperties(album.editedImageData)
+            XCTAssertEqual(properties[kCGImagePropertyPixelWidth] as? Int,4032)
+            XCTAssertEqual(properties[kCGImagePropertyPixelHeight] as? Int,3024)
+            try trace22("PT026_HEIC")
+        }
+        for variant in [ProductionFixtureVariant.balanced, .indoorNeutral, .roadVehicle, .warmAccent] {
+            try autoreleasepool {
+                let bytes = try productionJPEG(width:1408,height:1008,variant:variant)
+                let capture = CapturedPhoto(originalImageData:bytes,capturedAt:Date())
+                let photo = try ODDSessions.run(id:capture.id,source:"shutter") {
+                    try PhotoProcessingPipeline.processShutter(capture,useODD:true)
+                }
+                XCTAssertTrue(photo.hasCompletedProcessing)
+                XCTAssertEqual(photo.originalImageData,bytes)
+                XCTAssertTrue(photo.oddEvidence?.trace.contains("PT026_INTERNAL_ODD") == true)
+                try trace22("PT026_SHUTTER_" + variant.description)
+            }
+            XCTAssertFalse(ODDSessions.active)
+        }
+    }
+#endif
 
     func testPT024SegmentationRequiresDetectionOnTheSameIsland() throws {
         // A genuine silhouette on the left plus a disjoint false positive.

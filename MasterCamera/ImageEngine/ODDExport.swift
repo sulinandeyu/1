@@ -152,7 +152,8 @@ enum ODDExport {
                 let replay = try ODDEngine.replay(
                     original: source, record: evidence.record, directory: replayDirectory
                 )
-                let candidates: Set<String> = ["C.jpg", "D.jpg", "D-alt.jpg", "E.jpg"]
+                let candidates: Set<String> = record["engine"] as? String == "PT026.1"
+                    ? ["C.jpg", "D.jpg"] : ["C.jpg", "D.jpg", "D-alt.jpg", "E.jpg"]
                 guard candidates.isSubset(of: replay.keys) else { throw ExportError.incompleteReplay }
                 guard let winner = record["final"] as? String, candidates.contains(winner + ".jpg"),
                       let replayJPEG = replay[winner + ".jpg"] else { throw ExportError.incompleteReplay }
